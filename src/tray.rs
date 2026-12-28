@@ -19,7 +19,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MF_STRING, PostMessageW, SM_CXICON, SM_CYICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
     TrackPopupMenu, WM_NULL,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::PCWSTR;
+
+use crate::i18n::{self, Key, Lang};
 
 use crate::overlay::raster;
 
@@ -169,28 +171,43 @@ impl Drop for TrayIcon {
     }
 }
 
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 /// Shows the tray context menu at the cursor. Commands come back as
 /// WM_COMMAND with wparam = CMD_* on `hwnd`.
-pub fn show_tray_menu(hwnd: HWND, muted: bool) {
+pub fn show_tray_menu(hwnd: HWND, muted: bool, lang: Lang) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
-        let _ = AppendMenuW(menu, MF_STRING, CMD_SHOW as usize, w!("Show main window"));
-        let toggle_label: PCWSTR = if muted {
-            w!("Unmute microphone")
-        } else {
-            w!("Mute microphone")
-        };
-        let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_MUTE as usize, toggle_label);
+        let show = wide(i18n::t(lang, Key::MenuShow));
+        let toggle = wide(i18n::t(
+            lang,
+            if muted {
+                Key::MenuUnmute
+            } else {
+                Key::MenuMute
+            },
+        ));
+        let update = wide(i18n::t(lang, Key::MenuCheckUpdate));
+        let exit = wide(i18n::t(lang, Key::MenuExit));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_SHOW as usize, PCWSTR(show.as_ptr()));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_TOGGLE_MUTE as usize,
+            PCWSTR(toggle.as_ptr()),
+        );
         let _ = AppendMenuW(
             menu,
             MF_STRING,
             CMD_CHECK_UPDATE as usize,
-            w!("Check for updates..."),
+            PCWSTR(update.as_ptr()),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT as usize, w!("Exit app"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT as usize, PCWSTR(exit.as_ptr()));
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);

@@ -288,12 +288,14 @@ cargo clippy --all-targets -- -D warnings
 
 ## Testing
 
-- **Unit tests** — `cargo test` (91 tests): gesture parsing, action state
+- **Unit tests** — `cargo test` (97 tests): gesture parsing, action state
   machine, audio helpers, WAV parsing, sinc resampler, rasterizer invariants,
-  config defaults/validation/portable paths, SHA-256 vectors, version
-  comparison, URL parsing, icon container layout, updater helpers.
+  config defaults/validation/portable paths, i18n tables (18 languages × all
+  keys, placeholder slots, RTL flags, LANGID mapping), size snapping to 10 px,
+  SHA-256 vectors, version comparison, URL parsing, icon container layout,
+  updater helpers.
 - **Integration tests** — `scripts/integration-tests.ps1` drives the release
-  binary end to end on a real desktop (50 checks):
+  binary end to end on a real desktop (53 checks):
   - audio CLI roundtrips (mute/unmute/toggle/volume/play, state restored),
   - global hotkeys via `listen` + `inject` (click, push-to-mute hold,
     XButton, Pause),
@@ -302,7 +304,8 @@ cargo clippy --all-targets -- -D warnings
     hotkeys and from external CLI changes, advanced hotkey capture (auto-enables
     advanced hotkeys), tray menu toggle, output-volume hotkey, minimize-on-close,
     tray Show, clean exit, config persistence, opt-in file logging, COM audio
-    events for external mute changes and the HUD event,
+    events for external mute changes and the HUD event, version in the window
+    title, live language switch (rebuilds the window in Russian),
   - portable mode: title suffix, config created next to the exe, `%APPDATA%`
     untouched,
   - updater against a local HTTP feed (`--check`, `--install` with checksum,
@@ -336,33 +339,35 @@ Measured on the development machine (Windows 11, GNU toolchain), release build:
 
 | Metric | Value | Target |
 |---|---|---|
-| Executable size | 1,060,864 bytes (~1036 KiB) GNU build; 945,152 bytes (~923 KiB) CI MSVC build (0.2.0) | ≤ 3 MiB gate (goal 1.5 MiB) |
-| Portable ZIP | 363,050 bytes | — |
+| Executable size | 1,122,816 bytes (~1097 KiB) GNU build; CI MSVC build (0.3.0) — see release asset | ≤ 3 MiB gate (goal 1.5 MiB) |
+| Portable ZIP | 385,539 bytes | — |
 | `list input` start time | median 32.9 ms (first run after build ~120 ms incl. AV scan) | < 60 ms warm |
 | Tray app idle memory | 13.7 MiB working set / 2.4 MiB private | < 15 MiB |
-| Unit tests | 91 | — |
-| Integration checks | 50 | — |
+| Unit tests | 97 | — |
+| Integration checks | 53 | — |
 
 Size history by stage: 301 KB (MVP CLI) → 371 KB (+ hotkeys) → 409→425 KB
 (+ sounds, overlay) → 576 KB (+ tray app, settings, config, serde) →
 1,030 KB (+ updater, WinHTTP, icon/version resources) → 1,036 KB (+ volume HUD,
-file logging, COM audio events).
+file logging, COM audio events) → 1,097 KB (+ 18 UI languages, group boxes,
+default Windows font).
 
 ## Roadmap
 
-Planned UI / UX work (from user feedback):
+Done in 0.3.0 (UI/UX feedback round):
 
-- Show the application version in the settings window title.
-- Use the default Windows UI font everywhere and drop bold text.
-- Replace `— Section —` labels with native Windows group boxes (`BS_GROUPBOX`).
-- Multi-language UI (English, Russian, Chinese, Spanish, French, German,
-  Portuguese, Japanese, Korean, Hindi, Arabic, Hebrew, Sanskrit, Turkish,
-  Italian, Vietnamese, Indonesian, Ukrainian) with a language selector and
-  right-to-left layout for Arabic and Hebrew.
-- Overlay size slider in 10 px steps.
+- Application version in the settings window title (`MicSwitchLite 0.3.0`).
+- Default Windows UI font everywhere, no bold text.
+- Native Windows group boxes (`BS_GROUPBOX`) instead of `— Section —` labels.
+- 18 UI languages (English, Русский, Українська, 简体中文, 日本語, 한국어, Español,
+  Français, Deutsch, Português (Brasil), Italiano, Türkçe, Tiếng Việt, Bahasa
+  Indonesia, हिन्दी, العربية, עברית, संस्कृतम्) with a language selector,
+  system-language default and right-to-left layout for Arabic and Hebrew.
+- Overlay size slider and corner drag-resize in 10 px steps.
 
-Later:
+Next:
 
+- Localize the updater dialogs
 - Custom icon files as an alternative to the rasterized glyph
 - Code signing via SignPath Foundation
 - Integration test pass on a clean Windows VM (VB-Cable loopback for audio)

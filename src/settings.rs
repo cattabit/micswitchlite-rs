@@ -9,26 +9,33 @@ use std::mem::size_of;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, GetStockObject, WHITE_BRUSH};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    COLOR_WINDOW, CreateFontIndirectW, DEFAULT_GUI_FONT, DeleteObject, GetStockObject, HFONT,
+    HGDIOBJ, WHITE_BRUSH,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
     ICC_BAR_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, CB_ADDSTRING,
-    CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, EN_CHANGE, ES_AUTOHSCROLL, GWLP_USERDATA, GetDlgItem, GetWindowLongPtrW,
-    GetWindowTextW, HMENU, IDC_ARROW, LoadCursorW, PostMessageW, RegisterClassExW, SW_HIDE,
-    SW_SHOW, SendMessageW, SetWindowLongPtrW, SetWindowTextW, WM_CLOSE, WM_COMMAND, WM_CREATE,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_HSCROLL, WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW, WS_CHILD,
-    WS_GROUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_GROUPBOX,
+    CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, CreateWindowExW,
+    DefWindowProcW, DestroyWindow, EN_CHANGE, ES_AUTOHSCROLL, EnumChildWindows, GWLP_USERDATA,
+    GetClientRect, GetDlgItem, GetWindowLongPtrW, GetWindowTextW, HMENU, IDC_ARROW, LoadCursorW,
+    NONCLIENTMETRICSW, PostMessageW, RegisterClassExW, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW,
+    SendMessageW, SetWindowLongPtrW, SetWindowTextW, SystemParametersInfoW, WINDOW_EX_STYLE,
+    WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORSTATIC, WM_DESTROY, WM_HSCROLL, WM_NCCREATE,
+    WM_NCDESTROY, WM_SETFONT, WNDCLASSEXW, WS_CHILD, WS_EX_RTLREADING, WS_GROUP, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL,
 };
+use windows::core::BOOL;
 use windows::core::{PCWSTR, w};
 
 use crate::audio::{self, Endpoint, Flow};
 use crate::config::{Config, HotkeyCfg, MuteMode};
 use crate::hotkey;
+use crate::i18n::{self, Key, Lang};
 use crate::sound::SoundSpec;
 
 use windows::Win32::UI::WindowsAndMessaging::CREATESTRUCTW;
@@ -41,7 +48,39 @@ const TBM_GETPOS: u32 = 0x0400;
 const TBM_SETPOS: u32 = 0x0405;
 const TBM_SETRANGE: u32 = 0x0406;
 const TBM_SETTICFREQ: u32 = 0x0414;
+const TBM_SETLINESIZE: u32 = 0x0415;
+const TBM_SETPAGESIZE: u32 = 0x0417;
 const TBS_HORZ: u32 = 0;
+/// Overlay size slider and drag-resize step in pixels.
+const SIZE_STEP: i32 = 10;
+
+thread_local! {
+    /// RTL layout state used while a settings window is being built:
+    /// `(mirror, client_width)`. Instead of `WS_EX_LAYOUTRTL` on the frame
+    /// (which also mirrors the title bar), x coordinates are mirrored here and
+    /// text controls get `WS_EX_RTLREADING` so Arabic/Hebrew shape correctly.
+    static MIRROR: std::cell::Cell<(bool, i32)> = const { std::cell::Cell::new((false, 0)) };
+}
+
+fn mirror_x(x: i32, w: i32) -> i32 {
+    MIRROR.with(|m| {
+        let (on, width) = m.get();
+        if on { width - x - w } else { x }
+    })
+}
+
+fn is_mirrored() -> bool {
+    MIRROR.with(|m| m.get().0)
+}
+
+thread_local! {
+    /// Temporarily suppress `WS_EX_RTLREADING` (numeric / latin value labels).
+    static NO_RTL_READING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn is_rtl_reading() -> bool {
+    is_mirrored() && !NO_RTL_READING.with(|c| c.get())
+}
 
 // Control IDs.
 const ID_MIC_COMBO: i32 = 100;
@@ -83,13 +122,30 @@ const ID_RUN_AT_LOGIN: i32 = 182;
 const ID_BTN_CLOSE: i32 = 190;
 const ID_BTN_EXIT: i32 = 191;
 const ID_STATUS: i32 = 192;
+const ID_LANG: i32 = 200;
 
 const CLASS_NAME: PCWSTR = w!("MicSwitchLiteSettings");
-const CAPTURE_HINT: PCWSTR = w!("Press keys / mouse button… (Esc cancels)");
 
-const EXTRA_LABELS: [&str; 5] = ["Toggle", "Mute", "Un-mute", "Push-to-talk", "Push-to-mute"];
-const OUT_LABELS: [&str; 5] = ["Toggle", "Mute", "Un-mute", "Volume up", "Volume down"];
-const VIS_LABELS: [&str; 4] = ["Always", "Never", "When muted", "When un-muted"];
+const EXTRA_KEYS: [Key; 5] = [
+    Key::ActToggle,
+    Key::ActMute,
+    Key::ActUnmute,
+    Key::ActPtt,
+    Key::ActPtm,
+];
+const OUT_KEYS: [Key; 5] = [
+    Key::ActToggle,
+    Key::ActMute,
+    Key::ActUnmute,
+    Key::ActVolUp,
+    Key::ActVolDown,
+];
+const VIS_KEYS: [Key; 4] = [
+    Key::VisAlways,
+    Key::VisNever,
+    Key::VisWhenMuted,
+    Key::VisWhenUnmuted,
+];
 const VIS_VALUES: [&str; 4] = ["always", "never", "when-muted", "when-unmuted"];
 
 /// Callbacks and shared state provided by the application.
@@ -101,6 +157,8 @@ pub struct SettingsContext {
     pub on_apply: Box<dyn Fn(&Config) + Send + Sync>,
     pub on_run_at_login: Box<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
     pub on_exit: Box<dyn Fn() + Send + Sync>,
+    /// Asks the app to recreate the window (language / RTL layout changed).
+    pub on_relayout: Box<dyn Fn() + Send + Sync>,
 }
 
 struct SettingsState {
@@ -111,6 +169,8 @@ struct SettingsState {
     mic_specs: Vec<String>,
     out_specs: Vec<String>,
     mic_muted: Option<bool>,
+    lang: Lang,
+    font: HFONT,
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -228,6 +288,38 @@ fn slider_set(hwnd: HWND, id: i32, min: i32, max: i32, pos: i32) {
     }
 }
 
+fn slider_set_pos(hwnd: HWND, id: i32, pos: i32) {
+    unsafe {
+        if let Ok(control) = GetDlgItem(Some(hwnd), id) {
+            SendMessageW(
+                control,
+                TBM_SETPOS,
+                Some(WPARAM(1)),
+                Some(LPARAM(pos as isize)),
+            );
+        }
+    }
+}
+
+fn slider_set_steps(hwnd: HWND, id: i32, line: i32, page: i32) {
+    unsafe {
+        if let Ok(control) = GetDlgItem(Some(hwnd), id) {
+            SendMessageW(
+                control,
+                TBM_SETLINESIZE,
+                Some(WPARAM(0)),
+                Some(LPARAM(line as isize)),
+            );
+            SendMessageW(
+                control,
+                TBM_SETPAGESIZE,
+                Some(WPARAM(0)),
+                Some(LPARAM(page as isize)),
+            );
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn make_control(
     parent: HWND,
@@ -240,9 +332,15 @@ fn make_control(
     h: i32,
     id: i32,
 ) -> HWND {
+    let x = mirror_x(x, w);
+    let ex = if is_rtl_reading() {
+        WS_EX_RTLREADING
+    } else {
+        WINDOW_EX_STYLE(0)
+    };
     unsafe {
         CreateWindowExW(
-            Default::default(),
+            ex,
             class,
             text,
             windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
@@ -273,6 +371,13 @@ fn label(parent: HWND, text: &str, x: i32, y: i32, w: i32, id: i32) -> HWND {
         18,
         id,
     )
+}
+
+/// Value label ("100%", "120 px"): always read left-to-right, even in RTL.
+fn value_label(parent: HWND, text: &str, x: i32, y: i32, w: i32, id: i32) {
+    NO_RTL_READING.with(|c| c.set(true));
+    label(parent, text, x, y, w, id);
+    NO_RTL_READING.with(|c| c.set(false));
 }
 
 fn push_button(parent: HWND, text: &str, x: i32, y: i32, w: i32, h: i32, id: i32) -> HWND {
@@ -360,133 +465,234 @@ fn slider(parent: HWND, x: i32, y: i32, w: i32, id: i32) {
     );
 }
 
+/// Native Windows group box (`BS_GROUPBOX`) with a caption; child controls
+/// are created afterwards so they sit above it in z-order.
+fn group_box(parent: HWND, text: &str, x: i32, y: i32, w: i32, h: i32) {
+    let x = mirror_x(x, w);
+    let ex = if is_mirrored() {
+        WS_EX_RTLREADING
+    } else {
+        WINDOW_EX_STYLE(0)
+    };
+    unsafe {
+        let _ = CreateWindowExW(
+            ex,
+            w!("BUTTON"),
+            PCWSTR(wide(text).as_ptr()),
+            windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
+                BS_GROUPBOX as u32 | WS_CHILD.0 | WS_VISIBLE.0,
+            ),
+            x,
+            y,
+            w,
+            h,
+            Some(parent),
+            None,
+            None,
+            None,
+        );
+    }
+}
+
+/// Default Windows UI font (NONCLIENTMETRICS.lfMessageFont, e.g. Segoe UI 9pt;
+/// falls back to the stock DEFAULT_GUI_FONT). No bold.
+fn default_ui_font() -> HFONT {
+    unsafe {
+        let mut ncm = NONCLIENTMETRICSW {
+            cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
+            ..Default::default()
+        };
+        if SystemParametersInfoW(
+            SPI_GETNONCLIENTMETRICS,
+            ncm.cbSize,
+            Some(&mut ncm as *mut NONCLIENTMETRICSW as *mut c_void),
+            Default::default(),
+        )
+        .is_ok()
+        {
+            let font = CreateFontIndirectW(&ncm.lfMessageFont);
+            if !font.0.is_null() {
+                return font;
+            }
+        }
+        HFONT(GetStockObject(DEFAULT_GUI_FONT).0)
+    }
+}
+
+unsafe extern "system" fn set_font_proc(child: HWND, lparam: LPARAM) -> BOOL {
+    unsafe {
+        SendMessageW(
+            child,
+            WM_SETFONT,
+            Some(WPARAM(lparam.0 as usize)),
+            Some(LPARAM(1)),
+        );
+    }
+    BOOL(1)
+}
+
+fn apply_font(hwnd: HWND, font: HFONT) {
+    unsafe {
+        SendMessageW(
+            hwnd,
+            WM_SETFONT,
+            Some(WPARAM(font.0 as usize)),
+            Some(LPARAM(1)),
+        );
+        let _ = EnumChildWindows(Some(hwnd), Some(set_font_proc), LPARAM(font.0 as isize));
+    }
+}
+
+/// Replaces the single `{}` placeholder in a translated template.
+fn fill(template: &str, value: &str) -> String {
+    template.replacen("{}", value, 1)
+}
+
 /// Builds all child controls for a fresh window and fills them from config.
 fn build_controls(state: &SettingsState) {
     let hwnd = state.hwnd;
+    let l = state.lang;
+    let s = |k: Key| i18n::t(l, k);
     let config = state.ctx.config.lock().unwrap().clone();
 
     // ---------------- left column ----------------
-    let lx = 16;
-    let cx = 170; // control column
-    let cw = 270;
-    label(hwnd, "Microphone:", lx, 16, 150, 0);
-    combo(hwnd, cx, 12, cw, ID_MIC_COMBO);
-    label(hwnd, "State:", lx, 44, 60, 0);
-    label(hwnd, "(unknown)", cx, 44, 240, ID_MIC_STATE);
-    make_control(
-        hwnd,
-        w!("BUTTON"),
-        w!("Muted"),
-        BS_AUTOCHECKBOX as u32,
-        lx,
-        70,
-        120,
-        20,
-        ID_MUTED_CHECK,
-    );
+    let lx = 26;
+    let lw = 130;
+    let cx = 160;
+    let cw = 320;
 
+    // Microphone group.
+    group_box(hwnd, s(Key::GrpMicrophone), 12, 8, 488, 128);
+    label(hwnd, s(Key::LblMicrophone), lx, 32, lw, 0);
+    combo(hwnd, cx, 28, cw, ID_MIC_COMBO);
+    label(hwnd, s(Key::LblState), lx, 58, lw, 0);
+    label(hwnd, s(Key::StateUnknown), cx, 58, cw, ID_MIC_STATE);
+    checkbox(hwnd, s(Key::ChkMuted), lx, 84, 140, ID_MUTED_CHECK);
+    checkbox(hwnd, s(Key::ChkMicVolume), lx, 110, 236, ID_MIC_VOL_ENABLE);
+    slider(hwnd, 270, 110, 130, ID_MIC_VOL);
+    value_label(hwnd, "100%", 404, 110, 60, ID_MIC_VOL_LABEL);
+
+    // Notifications group.
+    group_box(hwnd, s(Key::GrpNotifications), 12, 144, 488, 164);
+    checkbox(hwnd, s(Key::ChkNotifEnable), lx, 170, 330, ID_NOTIF_ENABLE);
+    label(hwnd, s(Key::LblWhenMuted), lx, 198, lw, 0);
+    edit(hwnd, cx, 194, 174, ID_NOTIF_MUTE_EDIT);
+    push_button(
+        hwnd,
+        s(Key::BtnPlay),
+        cx + 180,
+        193,
+        80,
+        22,
+        ID_NOTIF_MUTE_PLAY,
+    );
+    label(hwnd, s(Key::LblWhenUnmuted), lx, 224, lw, 0);
+    edit(hwnd, cx, 220, 174, ID_NOTIF_UNMUTE_EDIT);
+    push_button(
+        hwnd,
+        s(Key::BtnPlay),
+        cx + 180,
+        219,
+        80,
+        22,
+        ID_NOTIF_UNMUTE_PLAY,
+    );
+    label(hwnd, s(Key::LblVolume), lx, 252, lw, 0);
+    slider(hwnd, 270, 252, 130, ID_NOTIF_VOL);
+    value_label(hwnd, "100%", 404, 252, 60, ID_NOTIF_VOL_LABEL);
+    label(hwnd, s(Key::LblOutputDevice), lx, 280, lw, 0);
+    combo(hwnd, cx, 276, cw, ID_NOTIF_OUTPUT);
+
+    // Overlay group.
+    group_box(hwnd, s(Key::GrpOverlay), 12, 316, 488, 164);
     checkbox(
         hwnd,
-        "Control microphone volume",
+        s(Key::ChkOverlayShow),
         lx,
-        100,
-        240,
-        ID_MIC_VOL_ENABLE,
+        342,
+        300,
+        ID_OVERLAY_ENABLE,
     );
-    slider(hwnd, cx + 40, 100, 130, ID_MIC_VOL);
-    label(hwnd, "50%", cx + 180, 100, 60, ID_MIC_VOL_LABEL);
-
-    label(hwnd, "— Notifications —", lx, 136, 200, 0);
+    label(hwnd, s(Key::LblVisibility), lx, 370, lw, 0);
+    combo(hwnd, cx, 366, 200, ID_OVERLAY_VIS);
+    label(hwnd, s(Key::LblOpacity), lx, 398, lw, 0);
+    slider(hwnd, 270, 398, 130, ID_OVERLAY_OPACITY);
+    value_label(hwnd, "100%", 404, 398, 60, ID_OVERLAY_OPACITY_LABEL);
+    label(hwnd, s(Key::LblSize), lx, 426, lw, 0);
+    slider(hwnd, 270, 426, 130, ID_OVERLAY_SIZE);
+    value_label(hwnd, "120 px", 404, 426, 70, ID_OVERLAY_SIZE_LABEL);
     checkbox(
         hwnd,
-        "Enable notification sounds",
-        lx,
-        158,
-        260,
-        ID_NOTIF_ENABLE,
-    );
-    label(hwnd, "When muted:", lx, 186, 120, 0);
-    edit(hwnd, cx, 182, 190, ID_NOTIF_MUTE_EDIT);
-    push_button(hwnd, "Play", cx + 198, 181, 56, 22, ID_NOTIF_MUTE_PLAY);
-    label(hwnd, "When un-muted:", lx, 214, 130, 0);
-    edit(hwnd, cx, 210, 190, ID_NOTIF_UNMUTE_EDIT);
-    push_button(hwnd, "Play", cx + 198, 209, 56, 22, ID_NOTIF_UNMUTE_PLAY);
-    label(hwnd, "Volume:", lx, 244, 120, 0);
-    slider(hwnd, cx + 40, 244, 130, ID_NOTIF_VOL);
-    label(hwnd, "100%", cx + 180, 244, 60, ID_NOTIF_VOL_LABEL);
-    label(hwnd, "Output device:", lx, 276, 150, 0);
-    combo(hwnd, cx, 272, cw, ID_NOTIF_OUTPUT);
-
-    label(hwnd, "— Overlay —", lx, 310, 200, 0);
-    checkbox(hwnd, "Show overlay", lx, 334, 200, ID_OVERLAY_ENABLE);
-    label(hwnd, "Visibility:", lx, 362, 120, 0);
-    combo(hwnd, cx, 358, 180, ID_OVERLAY_VIS);
-    label(hwnd, "Opacity:", lx, 392, 120, 0);
-    slider(hwnd, cx + 40, 392, 130, ID_OVERLAY_OPACITY);
-    label(hwnd, "100%", cx + 180, 392, 60, ID_OVERLAY_OPACITY_LABEL);
-    label(hwnd, "Size:", lx, 422, 120, 0);
-    slider(hwnd, cx + 40, 422, 130, ID_OVERLAY_SIZE);
-    label(hwnd, "120 px", cx + 180, 422, 70, ID_OVERLAY_SIZE_LABEL);
-    checkbox(
-        hwnd,
-        "Lock overlay (click-through, double-click unlocks)",
+        s(Key::ChkOverlayLock),
         lx,
         452,
-        420,
+        450,
         ID_OVERLAY_LOCKED,
     );
 
+    // Application group.
+    group_box(hwnd, s(Key::GrpApplication), 12, 488, 488, 120);
+    checkbox(hwnd, s(Key::ChkMinOnClose), lx, 514, 220, ID_MIN_ON_CLOSE);
+    checkbox(hwnd, s(Key::ChkStartMin), 252, 514, 220, ID_START_MIN);
+    checkbox(hwnd, s(Key::ChkRunAtLogin), lx, 540, 220, ID_RUN_AT_LOGIN);
+    label(hwnd, s(Key::LblLanguage), lx, 570, lw, 0);
+    combo(hwnd, cx, 566, 236, ID_LANG);
+
     // ---------------- right column ----------------
-    let rx = 500;
-    let rcx = 640;
-    label(hwnd, "— Hotkeys —", rx, 16, 200, 0);
-    radio(hwnd, "Toggle mute", rx, 42, 110, ID_MODE_TOGGLE, true);
-    radio(hwnd, "Push-to-talk", rx + 110, 42, 110, ID_MODE_PTT, false);
-    radio(hwnd, "Push-to-mute", rx + 220, 42, 110, ID_MODE_PTM, false);
-    label(hwnd, "Hotkey:", rx, 74, 130, 0);
-    push_button(hwnd, "(none)", rcx, 70, 190, 24, ID_HK_MAIN);
-    label(hwnd, "Alternative:", rx, 102, 130, 0);
-    push_button(hwnd, "(none)", rcx, 98, 190, 24, ID_HK_ALT);
-    checkbox(hwnd, "Suppress key", rx, 132, 130, ID_HK_SUPPRESS);
-    checkbox(hwnd, "Ignore modifiers", rx + 150, 132, 150, ID_HK_IGNORE);
+    let rx = 524;
+    let rw = 150;
+    let rcx = 680;
+    let rbtn = 214;
+
+    // Hotkeys group.
+    group_box(hwnd, s(Key::GrpHotkeys), 512, 8, 500, 306);
+    radio(hwnd, s(Key::ModeToggle), 520, 34, 158, ID_MODE_TOGGLE, true);
+    radio(hwnd, s(Key::ModePtt), 678, 34, 158, ID_MODE_PTT, false);
+    radio(hwnd, s(Key::ModePtm), 836, 34, 158, ID_MODE_PTM, false);
+    label(hwnd, s(Key::LblHotkey), rx, 66, rw, 0);
+    push_button(hwnd, s(Key::HkNone), rcx, 62, rbtn, 24, ID_HK_MAIN);
+    label(hwnd, s(Key::LblAlternative), rx, 94, rw, 0);
+    push_button(hwnd, s(Key::HkNone), rcx, 90, rbtn, 24, ID_HK_ALT);
+    checkbox(hwnd, s(Key::ChkSuppress), rx, 120, 160, ID_HK_SUPPRESS);
     checkbox(
         hwnd,
-        "Enable advanced hotkeys",
-        rx,
-        160,
-        240,
-        ID_HK_ADVANCED,
+        s(Key::ChkIgnoreMods),
+        rx + 170,
+        120,
+        210,
+        ID_HK_IGNORE,
     );
-    let extra_y = 190;
-    for (i, text) in EXTRA_LABELS.iter().enumerate() {
-        let y = extra_y + i as i32 * 28;
-        label(hwnd, text, rx, y + 3, 120, 0);
+    checkbox(hwnd, s(Key::ChkAdvanced), rx, 146, 320, ID_HK_ADVANCED);
+    let extra_y = 172;
+    for (i, key) in EXTRA_KEYS.iter().enumerate() {
+        let y = extra_y + i as i32 * 27;
+        label(hwnd, s(*key), rx, y + 3, rw, 0);
         let id = ID_HK_EXTRA_BASE + i as i32 * 2;
-        push_button(hwnd, "(none)", rcx, y, 190, 24, id);
-        push_button(hwnd, "✕", rcx + 196, y, 26, 24, id + 1);
+        push_button(hwnd, s(Key::HkNone), rcx, y, rbtn, 24, id);
+        push_button(hwnd, "✕", rcx + rbtn + 6, y, 28, 24, id + 1);
     }
 
-    label(hwnd, "— Output control —", rx, 336, 220, 0);
-    checkbox(hwnd, "Enable output control", rx, 360, 220, ID_OUT_ENABLE);
-    label(hwnd, "Output device:", rx, 388, 130, 0);
-    combo(hwnd, rcx, 384, 190, ID_OUT_DEVICE);
-    let out_y = 416;
-    for (i, text) in OUT_LABELS.iter().enumerate() {
-        let y = out_y + i as i32 * 28;
-        label(hwnd, text, rx, y + 3, 120, 0);
+    // Output control group.
+    group_box(hwnd, s(Key::GrpOutput), 512, 322, 500, 226);
+    checkbox(hwnd, s(Key::ChkOutputEnable), rx, 348, 320, ID_OUT_ENABLE);
+    label(hwnd, s(Key::LblOutputDevice), rx, 378, rw, 0);
+    combo(hwnd, rcx, 374, rbtn, ID_OUT_DEVICE);
+    let out_y = 404;
+    for (i, key) in OUT_KEYS.iter().enumerate() {
+        let y = out_y + i as i32 * 27;
+        label(hwnd, s(*key), rx, y + 3, rw, 0);
         let id = ID_OUT_BASE + i as i32 * 2;
-        push_button(hwnd, "(none)", rcx, y, 190, 24, id);
-        push_button(hwnd, "✕", rcx + 196, y, 26, 24, id + 1);
+        push_button(hwnd, s(Key::HkNone), rcx, y, rbtn, 24, id);
+        push_button(hwnd, "✕", rcx + rbtn + 6, y, 28, 24, id + 1);
     }
-
-    checkbox(hwnd, "Minimize on close", rx, 566, 200, ID_MIN_ON_CLOSE);
-    checkbox(hwnd, "Start minimized", rx + 150, 566, 170, ID_START_MIN);
-    checkbox(hwnd, "Run at login", rx, 592, 200, ID_RUN_AT_LOGIN);
 
     // Bottom row.
-    push_button(hwnd, "Close", 500, 640, 100, 26, ID_BTN_CLOSE);
-    push_button(hwnd, "Exit app", 610, 640, 100, 26, ID_BTN_EXIT);
-    label(hwnd, "", 16, 644, 470, ID_STATUS);
+    push_button(hwnd, s(Key::BtnClose), 648, 616, 140, 28, ID_BTN_CLOSE);
+    push_button(hwnd, s(Key::BtnExit), 798, 616, 146, 28, ID_BTN_EXIT);
+    label(hwnd, "", 16, 622, 660, ID_STATUS);
+
+    // Native default Windows font for the window and every child control.
+    apply_font(hwnd, state.font);
 
     // Values.
     init_values(state, &config);
@@ -494,12 +700,14 @@ fn build_controls(state: &SettingsState) {
 
 fn init_values(state: &SettingsState, config: &Config) {
     let hwnd = state.hwnd;
+    let l = state.lang;
+    let s = |k: Key| i18n::t(l, k);
     // Device combos.
     for (i, ep) in state.mic_specs.iter().enumerate() {
         let text = if ep.is_empty() {
-            "Default (system default)".to_string()
+            s(Key::OptDefaultMic).to_string()
         } else if ep == "all" {
-            "All microphones".to_string()
+            s(Key::OptAllMics).to_string()
         } else {
             state
                 .ctx
@@ -507,7 +715,7 @@ fn init_values(state: &SettingsState, config: &Config) {
                 .iter()
                 .find(|d| &d.id == ep)
                 .map(|d| d.name.clone())
-                .unwrap_or_else(|| format!("{ep} (unavailable)"))
+                .unwrap_or_else(|| fill(s(Key::OptUnavailable), ep))
         };
         combo_add(hwnd, ID_MIC_COMBO, &text);
         if ep == &config.microphone {
@@ -516,7 +724,7 @@ fn init_values(state: &SettingsState, config: &Config) {
     }
     for (i, ep) in state.out_specs.iter().enumerate() {
         let text = if ep.is_empty() {
-            "Default output".to_string()
+            s(Key::OptDefaultOut).to_string()
         } else {
             state
                 .ctx
@@ -524,7 +732,7 @@ fn init_values(state: &SettingsState, config: &Config) {
                 .iter()
                 .find(|d| &d.id == ep)
                 .map(|d| d.name.clone())
-                .unwrap_or_else(|| format!("{ep} (unavailable)"))
+                .unwrap_or_else(|| fill(s(Key::OptUnavailable), ep))
         };
         combo_add(hwnd, ID_NOTIF_OUTPUT, &text);
         combo_add(hwnd, ID_OUT_DEVICE, &text);
@@ -535,6 +743,22 @@ fn init_values(state: &SettingsState, config: &Config) {
             combo_select(hwnd, ID_OUT_DEVICE, i);
         }
     }
+
+    // Language selector: index 0 = system default, then all languages.
+    combo_add(hwnd, ID_LANG, s(Key::LangSystem));
+    for lang in i18n::ALL {
+        combo_add(hwnd, ID_LANG, lang.native_name());
+    }
+    let lang_index =
+        if config.language.trim().is_empty() || config.language.eq_ignore_ascii_case("auto") {
+            0
+        } else {
+            i18n::Lang::from_code(&config.language)
+                .and_then(|code| i18n::ALL.iter().position(|&x| x == code))
+                .map(|i| i + 1)
+                .unwrap_or(0)
+        };
+    combo_select(hwnd, ID_LANG, lang_index);
 
     // Checkboxes.
     set_check(hwnd, ID_MIC_VOL_ENABLE, false);
@@ -560,7 +784,7 @@ fn init_values(state: &SettingsState, config: &Config) {
     // Hotkey buttons.
     for (id, cfg) in hotkey_button_map(config) {
         let text = if cfg.key.trim().is_empty() {
-            "(none)".to_string()
+            s(Key::HkNone).to_string()
         } else {
             cfg.key.clone()
         };
@@ -570,7 +794,7 @@ fn init_values(state: &SettingsState, config: &Config) {
         hwnd,
         ID_HK_ALT,
         if config.hotkey.alternative.trim().is_empty() {
-            "(none)"
+            s(Key::HkNone)
         } else {
             &config.hotkey.alternative
         },
@@ -578,7 +802,7 @@ fn init_values(state: &SettingsState, config: &Config) {
 
     // Overlay visibility.
     for (i, value) in VIS_VALUES.iter().enumerate() {
-        combo_add(hwnd, ID_OVERLAY_VIS, VIS_LABELS[i]);
+        combo_add(hwnd, ID_OVERLAY_VIS, s(VIS_KEYS[i]));
         if *value == config.overlay.visibility {
             combo_select(hwnd, ID_OVERLAY_VIS, i);
         }
@@ -605,8 +829,9 @@ fn init_values(state: &SettingsState, config: &Config) {
         ID_OVERLAY_SIZE,
         crate::overlay::raster::MIN_SIZE as i32,
         crate::overlay::raster::MAX_SIZE as i32,
-        config.overlay.size as i32,
+        snap_size(config.overlay.size as i32),
     );
+    slider_set_steps(hwnd, ID_OVERLAY_SIZE, SIZE_STEP, SIZE_STEP);
 
     // Edits + labels.
     set_text(hwnd, ID_NOTIF_MUTE_EDIT, &config.notifications.mute_sound);
@@ -628,9 +853,18 @@ fn init_values(state: &SettingsState, config: &Config) {
     set_text(
         hwnd,
         ID_OVERLAY_SIZE_LABEL,
-        &format!("{} px", config.overlay.size),
+        &format!("{} px", snap_size(config.overlay.size as i32)),
     );
     set_text(hwnd, ID_STATUS, "");
+}
+
+/// Snaps a size value to the 10 px slider / drag step inside the valid range.
+fn snap_size(v: i32) -> i32 {
+    let snapped = ((v + SIZE_STEP / 2) / SIZE_STEP) * SIZE_STEP;
+    snapped.clamp(
+        crate::overlay::raster::MIN_SIZE as i32,
+        crate::overlay::raster::MAX_SIZE as i32,
+    )
 }
 
 fn push_button_set_text(hwnd: HWND, id: i32, text: &str) {
@@ -709,10 +943,7 @@ fn collect_config(state: &SettingsState) -> Config {
         }
     }
     cfg.overlay.opacity = slider_get(hwnd, ID_OVERLAY_OPACITY).clamp(0, 100) as u8;
-    cfg.overlay.size = slider_get(hwnd, ID_OVERLAY_SIZE).clamp(
-        crate::overlay::raster::MIN_SIZE as i32,
-        crate::overlay::raster::MAX_SIZE as i32,
-    ) as u32;
+    cfg.overlay.size = snap_size(slider_get(hwnd, ID_OVERLAY_SIZE)) as u32;
     cfg.overlay.locked = get_check(hwnd, ID_OVERLAY_LOCKED);
 
     cfg.output_control.enabled = get_check(hwnd, ID_OUT_ENABLE);
@@ -725,13 +956,25 @@ fn collect_config(state: &SettingsState) -> Config {
     cfg.minimize_on_close = get_check(hwnd, ID_MIN_ON_CLOSE);
     cfg.start_minimized = get_check(hwnd, ID_START_MIN);
     cfg.run_at_login = get_check(hwnd, ID_RUN_AT_LOGIN);
+    cfg.language = match combo_index(hwnd, ID_LANG) {
+        Some(0) | None => String::new(),
+        Some(i) => i18n::ALL
+            .get(i - 1)
+            .map(|l| l.code().to_string())
+            .unwrap_or_default(),
+    };
     cfg
 }
 
 fn commit(state: &SettingsState) {
+    let l = state.lang;
     let cfg = collect_config(state);
     if let Err(e) = cfg.validate() {
-        set_text(state.hwnd, ID_STATUS, &format!("Not applied: {e}"));
+        set_text(
+            state.hwnd,
+            ID_STATUS,
+            &fill(i18n::t(l, Key::StatusNotApplied), &e),
+        );
         return;
     }
     {
@@ -739,20 +982,28 @@ fn commit(state: &SettingsState) {
         *current = cfg.clone();
     }
     (state.ctx.on_apply)(&cfg);
-    set_text(state.hwnd, ID_STATUS, "Applied");
+    set_text(state.hwnd, ID_STATUS, i18n::t(l, Key::StatusApplied));
 }
 
 fn update_mic_ui(state: &SettingsState, muted: bool) {
     let hwnd = state.hwnd;
+    let l = state.lang;
     set_check(hwnd, ID_MUTED_CHECK, muted);
     let device = state.ctx.config.lock().unwrap().microphone.clone();
     let status = format!(
         "{} — {}",
-        if muted { "MUTED" } else { "live" },
+        i18n::t(
+            l,
+            if muted {
+                Key::StateMuted
+            } else {
+                Key::StateLive
+            }
+        ),
         if device.is_empty() {
-            "default device".to_string()
+            i18n::t(l, Key::StateDefaultDevice).to_string()
         } else if device == "all" {
-            "all microphones".to_string()
+            i18n::t(l, Key::StateAllMics).to_string()
         } else {
             state
                 .ctx
@@ -770,7 +1021,7 @@ fn capture_hotkey(state: &SettingsState, button_id: i32) {
     set_text(
         state.hwnd,
         ID_STATUS,
-        "Press keys / mouse button… (Esc cancels)",
+        i18n::t(state.lang, Key::StatusCaptureHint),
     );
     match hotkey::capture::capture(Duration::from_secs(6)) {
         Ok(Some(gesture)) => {
@@ -798,19 +1049,27 @@ fn capture_hotkey(state: &SettingsState, button_id: i32) {
                 }
                 (state.ctx.on_apply)(&cfg);
                 set_text(state.hwnd, button_id, &text);
-                let status = if is_advanced {
-                    "Hotkey set (advanced hotkeys enabled)"
+                let key = if is_advanced {
+                    Key::StatusHotkeySetAdv
                 } else {
-                    "Hotkey set"
+                    Key::StatusHotkeySet
                 };
-                set_text(state.hwnd, ID_STATUS, status);
+                set_text(state.hwnd, ID_STATUS, i18n::t(state.lang, key));
             }
         }
         Ok(None) => {
-            set_text(state.hwnd, ID_STATUS, "Capture cancelled");
+            set_text(
+                state.hwnd,
+                ID_STATUS,
+                i18n::t(state.lang, Key::StatusCaptureCancelled),
+            );
         }
         Err(e) => {
-            set_text(state.hwnd, ID_STATUS, &format!("Capture failed: {e}"));
+            set_text(
+                state.hwnd,
+                ID_STATUS,
+                &fill(i18n::t(state.lang, Key::StatusCaptureFailed), &e),
+            );
         }
     }
 }
@@ -830,8 +1089,12 @@ fn clear_hotkey(state: &SettingsState, button_id: i32) {
         *current = cfg.clone();
     }
     (state.ctx.on_apply)(&cfg);
-    set_text(state.hwnd, button_id, "(none)");
-    set_text(state.hwnd, ID_STATUS, "Hotkey cleared");
+    set_text(state.hwnd, button_id, i18n::t(state.lang, Key::HkNone));
+    set_text(
+        state.hwnd,
+        ID_STATUS,
+        i18n::t(state.lang, Key::StatusHotkeyCleared),
+    );
 }
 
 fn play_sound_preview(state: &SettingsState, edit_id: i32) {
@@ -839,7 +1102,11 @@ fn play_sound_preview(state: &SettingsState, edit_id: i32) {
         return;
     };
     if text.is_empty() {
-        set_text(state.hwnd, ID_STATUS, "Empty sound");
+        set_text(
+            state.hwnd,
+            ID_STATUS,
+            i18n::t(state.lang, Key::StatusEmptySound),
+        );
         return;
     }
     let cfg = state.ctx.config.lock().unwrap().clone();
@@ -847,11 +1114,23 @@ fn play_sound_preview(state: &SettingsState, edit_id: i32) {
         Ok(clip) => {
             let volume = cfg.notifications.volume as f32 / 100.0;
             match crate::sound::play(Some(cfg.notifications.output.as_str()), &clip, volume) {
-                Ok(()) => set_text(state.hwnd, ID_STATUS, "Played"),
-                Err(e) => set_text(state.hwnd, ID_STATUS, &format!("Play failed: {e}")),
+                Ok(()) => set_text(
+                    state.hwnd,
+                    ID_STATUS,
+                    i18n::t(state.lang, Key::StatusPlayed),
+                ),
+                Err(e) => set_text(
+                    state.hwnd,
+                    ID_STATUS,
+                    &fill(i18n::t(state.lang, Key::StatusPlayFailed), &e),
+                ),
             }
         }
-        Err(e) => set_text(state.hwnd, ID_STATUS, &format!("Bad sound: {e}")),
+        Err(e) => set_text(
+            state.hwnd,
+            ID_STATUS,
+            &fill(i18n::t(state.lang, Key::StatusBadSound), &e),
+        ),
     }
 }
 
@@ -900,7 +1179,11 @@ fn handle_command(state: &mut SettingsState, id: i32, code: u32) {
                         update_mic_ui(state, muted);
                     }
                 }
-                Err(e) => set_text(hwnd, ID_STATUS, &format!("Mute failed: {e}")),
+                Err(e) => set_text(
+                    hwnd,
+                    ID_STATUS,
+                    &fill(i18n::t(state.lang, Key::StatusMuteFailed), &e),
+                ),
             }
         }
         ID_MIC_VOL => {}
@@ -912,13 +1195,34 @@ fn handle_command(state: &mut SettingsState, id: i32, code: u32) {
                 Ok(()) => commit(state),
                 Err(e) => {
                     set_check(hwnd, ID_RUN_AT_LOGIN, !want);
-                    set_text(hwnd, ID_STATUS, &format!("Autostart failed: {e}"));
+                    set_text(
+                        hwnd,
+                        ID_STATUS,
+                        &fill(i18n::t(state.lang, Key::StatusAutostartFailed), &e),
+                    );
                 }
             }
         }
         ID_HK_MAIN | ID_HK_ALT => {
             if code == BN_CLICKED {
                 capture_hotkey(state, id);
+            }
+        }
+        ID_LANG => {
+            if code == CBN_SELCHANGE {
+                let selected = match combo_index(hwnd, ID_LANG) {
+                    Some(0) | None => String::new(),
+                    Some(i) => i18n::ALL
+                        .get(i - 1)
+                        .map(|l| l.code().to_string())
+                        .unwrap_or_default(),
+                };
+                let new_lang = i18n::resolve(&selected);
+                commit(state);
+                if new_lang != state.lang {
+                    // Rebuild the window in the new language (also flips RTL).
+                    (state.ctx.on_relayout)();
+                }
             }
         }
         _ => {
@@ -972,11 +1276,14 @@ unsafe extern "system" fn settings_proc(
             if !ptr.is_null() {
                 let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 let state = Box::from_raw(ptr);
+                if !state.font.0.is_null() {
+                    let _ = DeleteObject(HGDIOBJ(state.font.0));
+                }
                 let _ = PostMessageW(
                     Some(state.owner),
                     MSG_SETTINGS_DESTROYED,
                     WPARAM(0),
-                    LPARAM(0),
+                    LPARAM(hwnd.0 as isize),
                 );
                 drop(state);
             }
@@ -990,6 +1297,12 @@ unsafe extern "system" fn settings_proc(
     let state = unsafe { &mut *ptr };
     match msg {
         WM_CREATE => {
+            state.font = default_ui_font();
+            let mut client = RECT::default();
+            unsafe {
+                let _ = GetClientRect(hwnd, &mut client);
+            }
+            MIRROR.with(|m| m.set((state.lang.is_rtl(), client.right)));
             build_controls(state);
             let muted = audio::state_any(
                 Flow::Input,
@@ -1024,7 +1337,16 @@ unsafe extern "system" fn settings_proc(
                     let scalar = slider_get(hwnd, ID_MIC_VOL) as f32 / 100.0;
                     let _ = audio::set_volume_any(Flow::Input, &cfg.microphone, scalar);
                 }
-                ID_NOTIF_VOL | ID_OVERLAY_OPACITY | ID_OVERLAY_SIZE => {
+                ID_OVERLAY_SIZE => {
+                    let pos = slider_get(hwnd, ID_OVERLAY_SIZE);
+                    let snapped = snap_size(pos);
+                    if snapped != pos {
+                        slider_set_pos(hwnd, ID_OVERLAY_SIZE, snapped);
+                    }
+                    refresh_slider_labels(state, ID_OVERLAY_SIZE);
+                    commit(state);
+                }
+                ID_NOTIF_VOL | ID_OVERLAY_OPACITY => {
                     refresh_slider_labels(state, control_id);
                     commit(state);
                 }
@@ -1112,6 +1434,7 @@ pub fn create(owner: HWND, ctx: Arc<SettingsContext>) -> Result<HWND, String> {
             }
         }
 
+        let lang = i18n::resolve(&ctx.config.lock().unwrap().language);
         let state = Box::new(SettingsState {
             hwnd: HWND::default(),
             owner,
@@ -1119,6 +1442,8 @@ pub fn create(owner: HWND, ctx: Arc<SettingsContext>) -> Result<HWND, String> {
             mic_specs,
             out_specs,
             mic_muted: None,
+            lang,
+            font: HFONT::default(),
         });
         let state_ptr = Box::into_raw(state);
         let style = windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
@@ -1127,12 +1452,19 @@ pub fn create(owner: HWND, ctx: Arc<SettingsContext>) -> Result<HWND, String> {
                 & !windows::Win32::UI::WindowsAndMessaging::WS_THICKFRAME.0
                 & !windows::Win32::UI::WindowsAndMessaging::WS_MAXIMIZEBOX.0,
         );
-        let title = if crate::config::is_portable() {
-            "MicSwitchLite (portable)"
+        let portable_suffix = if crate::config::is_portable() {
+            i18n::t(lang, Key::PortableSuffix)
         } else {
-            "MicSwitchLite"
+            ""
         };
-        let title_w = wide(title);
+        let title = format!(
+            "MicSwitchLite {}{}",
+            env!("CARGO_PKG_VERSION"),
+            portable_suffix
+        );
+        let title_w = wide(&title);
+        // RTL languages mirror child coordinates manually (see MIRROR), so
+        // the frame keeps the normal LTR title bar.
         let created = CreateWindowExW(
             Default::default(),
             CLASS_NAME,
@@ -1140,8 +1472,8 @@ pub fn create(owner: HWND, ctx: Arc<SettingsContext>) -> Result<HWND, String> {
             style,
             120,
             80,
-            1000,
-            730,
+            1040,
+            710,
             None,
             None,
             Some(instance),
@@ -1166,8 +1498,6 @@ pub fn show(hwnd: HWND) {
     }
 }
 
-const _: [PCWSTR; 1] = [CAPTURE_HINT];
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1175,12 +1505,25 @@ mod tests {
 
     #[test]
     fn visibility_tables_align() {
-        assert_eq!(VIS_LABELS.len(), 4);
+        assert_eq!(VIS_KEYS.len(), 4);
         assert_eq!(VIS_VALUES.len(), 4);
         for value in VIS_VALUES {
             assert!(VisibilityMode::parse(value).is_some());
         }
-        assert_eq!(EXTRA_LABELS.len() * 2, 10);
-        assert_eq!(OUT_LABELS.len() * 2, 10);
+        assert_eq!(EXTRA_KEYS.len() * 2, 10);
+        assert_eq!(OUT_KEYS.len() * 2, 10);
+    }
+
+    #[test]
+    fn size_snapping_uses_ten_pixel_steps() {
+        assert_eq!(snap_size(120), 120);
+        assert_eq!(snap_size(124), 120);
+        assert_eq!(snap_size(126), 130);
+        assert_eq!(snap_size(0), crate::overlay::raster::MIN_SIZE as i32);
+        assert_eq!(snap_size(9999), crate::overlay::raster::MAX_SIZE as i32);
+        for v in (25..300).step_by(7) {
+            let s = snap_size(v);
+            assert_eq!((s % 10), 0);
+        }
     }
 }

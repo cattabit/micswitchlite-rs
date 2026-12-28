@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Exe = "dist/micswitchlite.exe",
     [int]$Port = 8795,
     [switch]$SkipUi,
@@ -345,6 +345,7 @@ try {
             overlay                  = @{ enabled = $true; x = 260; y = 160; size = 100; opacity = 100; locked = $false; visibility = "always" }
             output_control           = @{ enabled = $true; device = ""; volume_up = @{ key = "Ctrl+Alt+Shift+F8" }; volume_down = @{ key = "Ctrl+Alt+Shift+F9" } }
             logging                  = @{ enabled = $true; file = ""; max_size_kb = 256 }
+            language                 = "en"
             start_minimized          = $false
             minimize_on_close        = $true
             run_at_login             = $false
@@ -362,6 +363,8 @@ try {
         Start-Sleep -Milliseconds 400
         $tray = [It]::FindClass("MicSwitchLiteTray")
         Check "settings window opened" ($sw -ne [IntPtr]::Zero -and [It]::IsWindowVisible($sw))
+        $title0 = [It]::TitleOf($sw)
+        Check "settings title shows app version" ($title0 -match '^MicSwitchLite \d+\.\d+\.\d+$') "title='$title0'"
         Check "tray window exists" ($tray -ne [IntPtr]::Zero)
         Check "overlay created by app" ([It]::FindClass("MicSwitchLiteOverlay") -ne [IntPtr]::Zero)
 
@@ -467,6 +470,30 @@ try {
         } else {
             Skip "output hotkey checks" "no active output endpoint"
         }
+
+        # Language switch: select Russian (index 2 = system default, English, Русский).
+        $langCombo = [It]::GetDlgItem($sw, 200)
+        [void][It]::SendMessageW($langCombo, 0x014E, [IntPtr]2, [IntPtr]::Zero) # CB_SETCURSEL
+        [void][It]::PostMessageW($sw, 0x0111, [IntPtr]((1 -shl 16) -bor 200), [IntPtr]$langCombo) # CBN_SELCHANGE
+        $ruClose = -join ([char[]](0x417, 0x430, 0x43A, 0x440, 0x44B, 0x442, 0x44C))
+        $swNew = [IntPtr]::Zero
+        $closeText = ""
+        $deadline = (Get-Date).AddMilliseconds(8000)
+        while ((Get-Date) -lt $deadline) {
+            $h = [It]::FindClass("MicSwitchLiteSettings")
+            if ($h -ne [IntPtr]::Zero -and [It]::IsWindowVisible($h)) {
+                $c = [It]::GetDlgItem($h, 190)
+                if ($c -ne [IntPtr]::Zero) {
+                    $closeText = [It]::TitleOf($c)
+                    if ($closeText -eq $ruClose) { $swNew = $h; break }
+                }
+            }
+            Start-Sleep -Milliseconds 100
+        }
+        Check "language switch rebuilds window in Russian" ($swNew -ne [IntPtr]::Zero) "close='$closeText'"
+        $title1 = if ($swNew -ne [IntPtr]::Zero) { [It]::TitleOf($swNew) } else { "" }
+        Check "title keeps version after language switch" ($title1 -match '^MicSwitchLite \d+\.\d+\.\d+$') "title='$title1'"
+        if ($swNew -ne [IntPtr]::Zero) { $sw = $swNew }
 
         $close = [It]::GetDlgItem($sw, 190)
         [void][It]::SendMessageW($close, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) # BM_CLICK Close

@@ -51,16 +51,20 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 - [x] Logging to file (opt-in `logging` config section, rotation, local timestamps)
 - [x] Size gate <= 3 MB, smoke metrics (start/RSS) — release exe ~1 MB, `list input` median ~33 ms, tray idle ~13.7 MiB WS / 2.4 MiB private
 - [x] Portable edition: `portable.txt` marker -> `config.json` next to the exe, `%APPDATA%` untouched, portable ZIP in release assets
-- [x] Integration tests: `scripts/integration-tests.ps1` — 50 end-to-end checks (audio CLI, hooks via listen/inject, overlay geometry/pixel, tray app incl. hotkeys/sync/menu/exit, portable mode, local updater feed, single instance); skips sections whose prerequisites are missing
+- [x] Integration tests: `scripts/integration-tests.ps1` — 53 end-to-end checks (audio CLI, hooks via listen/inject, overlay geometry/pixel, tray app incl. hotkeys/sync/menu/exit, settings title version check and live RU language switch, portable mode, local updater feed, single instance); skips sections whose prerequisites are missing
 - [x] Edge cases: sleep/resume re-applies runtime (hooks rebuilt, overlay raised, state re-read); saved overlay position ignored if its monitor is gone; notification output falls back to the default device when unplugged; console detached in app mode (no stray console window)
 
-## Next up — UI/UX roadmap (from user feedback)
+## UI/UX feedback round (done in 0.3.0)
 
-- [ ] Application version in the settings window title (`MicSwitchLite 0.2.0`)
-- [ ] Default Windows UI font everywhere, no bold text
-- [ ] Native Windows group boxes (`BS_GROUPBOX`) with captions instead of `— Section —` labels
-- [ ] Localization: English, Russian, Chinese (Simplified), Spanish, French, German, Portuguese (BR), Japanese, Korean, Hindi, Arabic, Hebrew, Sanskrit, Turkish, Italian, Vietnamese, Indonesian, Ukrainian — language selector in settings, system-language default, RTL layout for Arabic/Hebrew
-- [ ] Overlay size slider in 10 px steps
+- [x] Application version in the settings window title (`MicSwitchLite 0.3.0`)
+- [x] Default Windows UI font everywhere (`NONCLIENTMETRICS.lfMessageFont`), no bold text
+- [x] Native Windows group boxes (`BS_GROUPBOX`) with captions (Microphone, Notifications, Overlay, Application, Hotkeys, Output control)
+- [x] Localization (`src/i18n.rs`): English, Russian, Ukrainian, Chinese (Simplified), Japanese, Korean, Spanish, French, German, Portuguese (BR), Italian, Turkish, Vietnamese, Indonesian, Hindi, Arabic, Hebrew, Sanskrit — language selector in settings, system-language default, mirrored RTL layout for Arabic/Hebrew (manual x-mirroring + `WS_EX_RTLREADING` so the title bar stays normal and Arabic shapes correctly); tray menu, tooltips, status line, device options and single-instance notice translated
+- [x] Overlay size slider in 10 px steps (and drag-resize snapping to 10 px)
+
+## Next up
+
+- [ ] Localize the updater dialogs (still English)
 - [ ] Custom icon files as an alternative to the rasterized glyph
 - [ ] Clean-VM integration test pass (VB-Cable loopback), SignPath signing
 

@@ -176,6 +176,8 @@ pub struct Config {
     pub notifications: NotificationsConfig,
     pub overlay: OverlayConfig,
     pub logging: LoggingConfig,
+    /// UI language code (`en`, `ru`, …); empty or "auto" = system language.
+    pub language: String,
     pub start_minimized: bool,
     pub minimize_on_close: bool,
     pub run_at_login: bool,
@@ -200,6 +202,7 @@ impl Default for Config {
             notifications: NotificationsConfig::default(),
             overlay: OverlayConfig::default(),
             logging: LoggingConfig::default(),
+            language: String::new(),
             start_minimized: false,
             minimize_on_close: true,
             run_at_login: false,
@@ -335,6 +338,13 @@ impl Config {
         if !(16..=65536).contains(&self.logging.max_size_kb) {
             return Err("logging.max_size_kb out of range 16-65536".into());
         }
+        let lang = self.language.trim();
+        if !lang.is_empty()
+            && !lang.eq_ignore_ascii_case("auto")
+            && crate::i18n::Lang::from_code(lang).is_none()
+        {
+            return Err(format!("language: `{}` is not supported", self.language));
+        }
         Ok(())
     }
 }
@@ -384,6 +394,7 @@ mod tests {
         config.logging.enabled = true;
         config.logging.file = "C:/tmp/msl.log".into();
         config.logging.max_size_kb = 128;
+        config.language = "ru".into();
         config.start_minimized = true;
         config.run_at_login = true;
 
@@ -458,6 +469,12 @@ mod tests {
         let mut c = Config::default();
         c.logging.max_size_kb = 4;
         assert!(c.validate().is_err());
+
+        let mut c = Config::default();
+        c.language = "xx".into();
+        assert!(c.validate().is_err());
+        c.language = "ru".into();
+        c.validate().unwrap();
         assert!(!Config::default().logging.enabled);
         assert_eq!(Config::default().logging.max_size_kb, 512);
 

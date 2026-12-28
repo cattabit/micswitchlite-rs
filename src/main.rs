@@ -5,6 +5,7 @@ mod audio_events;
 mod autostart;
 mod config;
 mod hotkey;
+mod i18n;
 mod icon;
 mod inject;
 mod log;

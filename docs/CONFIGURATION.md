@@ -78,6 +78,7 @@ executable, so the same binary can be used in both modes.
     "file": "",
     "max_size_kb": 512
   },
+  "language": "",
   "start_minimized": false,
   "minimize_on_close": true,
   "run_at_login": false
@@ -101,6 +102,7 @@ executable, so the same binary can be used in both modes.
 | `notifications` | object | disabled | Sound feedback on microphone state changes. |
 | `overlay` | object | enabled | Always-on-top indicator window. |
 | `logging` | object | disabled | Opt-in file log (see below). |
+| `language` | string | `""` | UI language code: `en`, `ru`, `uk`, `zh`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `it`, `tr`, `vi`, `id`, `hi`, `ar`, `he`, `sa`; empty or `auto` = Windows UI language (English fallback). Changing it in the settings window rebuilds the window immediately; `ar`/`he` use a mirrored right-to-left layout. |
 | `start_minimized` | bool | `false` | Tray app starts without opening the settings window. |
 | `minimize_on_close` | bool | `true` | The close button hides the settings window to the tray instead of quitting. |
 | `run_at_login` | bool | `false` | Mirrors the `HKCU\...\Run` value managed from the settings window. |

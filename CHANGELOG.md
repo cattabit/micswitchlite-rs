@@ -3,6 +3,34 @@
 All notable changes to MicSwitchLite are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] — 2026-12-29
+
+### Added
+
+- **18 UI languages** (`language` in config; empty/`auto` = Windows UI
+  language): English, Русский, Українська, 简体中文, 日本語, 한국어, Español,
+  Français, Deutsch, Português (Brasil), Italiano, Türkçe, Tiếng Việt,
+  Bahasa Indonesia, हिन्दी, العربية, עברית, संस्कृतम्. Language combo in
+  "Application" rebuilds the settings window immediately; Arabic and Hebrew
+  get a mirrored right-to-left layout. Tray menu, tray tooltips, status line,
+  device options and the single-instance notice are translated as well
+  (update dialogs remain English).
+- **App version in the settings title**: `MicSwitchLite 0.3.0`
+  (`(portable)` suffix in portable mode).
+- **Native group boxes** (`BS_GROUPBOX`) for Microphone, Notifications,
+  Overlay, Application, Hotkeys and Output control instead of text dividers.
+- **Overlay size step 10 px**: the size slider snaps to 10 px steps (line/page
+  = 10) and dragging the overlay corner resizes in 10 px steps too.
+
+### Changed
+
+- **Default Windows UI font everywhere, no bold**: the window and all controls
+  use `NONCLIENTMETRICS.lfMessageFont` (Segoe UI 9 pt, fallback
+  `DEFAULT_GUI_FONT`) instead of the raw Win32 system font; bold is gone.
+- Settings window slightly larger (1040×710) to fit grouped sections.
+
+[0.3.0]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.3.0
+
 ## [0.2.1] — 2026-12-29
 
 ### Fixed

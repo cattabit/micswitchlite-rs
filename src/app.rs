@@ -35,6 +35,7 @@ use crate::audio::{self, Flow};
 use crate::audio_events::{AudioEvent, AudioWatch, WatchSpec};
 use crate::config::{Config, HotkeyCfg, LoggingConfig, MuteMode};
 use crate::hotkey::{self, HotkeyDef, HotkeyEvent, HotkeyHandle, HotkeyMode, HotkeyState};
+use crate::i18n::{self, Key, Lang};
 use crate::log;
 use crate::overlay::{OverlayHandle, OverlayOptions, position_on_screen};
 use crate::settings::{self, MSG_SETTINGS_DESTROYED, MSG_SETTINGS_STATE, SettingsContext};
@@ -46,6 +47,7 @@ const WM_APP_TRAY: u32 = 0x8000 + 20;
 const WM_APP_MIC_STATE: u32 = 0x8000 + 21;
 const WM_APP_STOP: u32 = 0x8000 + 22;
 const WM_APP_UPDATE_DONE: u32 = 0x8000 + 23;
+const WM_APP_REOPEN: u32 = 0x8000 + 24;
 
 /// Options for `app` (also the default no-argument mode).
 #[derive(Debug, Clone, Default)]
@@ -188,6 +190,10 @@ enum RtMsg {
     Quit,
 }
 
+fn wide_i18n(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 /// Log file location: explicit config path, otherwise next to the config file.
 fn resolve_log_path(config_path: &std::path::Path, logging: &LoggingConfig) -> PathBuf {
     let custom = logging.file.trim();
@@ -266,7 +272,7 @@ unsafe extern "system" fn tray_proc(
                 WM_LBUTTONUP | WM_LBUTTONDBLCLK => show_settings_window(),
                 WM_RBUTTONUP | WM_CONTEXTMENU => {
                     let muted = current_mic_muted();
-                    tray::show_tray_menu(hwnd, muted);
+                    tray::show_tray_menu(hwnd, muted, current_lang());
                 }
                 _ => {}
             }
@@ -302,12 +308,31 @@ unsafe extern "system" fn tray_proc(
             LRESULT(0)
         }
         MSG_SETTINGS_DESTROYED => {
+            let destroyed = lparam.0;
             if let Ok(mut guard) = APP.lock() {
                 if let Some(app) = guard.as_mut() {
-                    app.hwnd_settings = None;
-                    app.settings_ctx = None;
+                    // Ignore stale notices from a window that was already
+                    // replaced (language switch re-creates the window).
+                    if app.hwnd_settings.map(|h| h.0 as isize) == Some(destroyed) {
+                        app.hwnd_settings = None;
+                        app.settings_ctx = None;
+                    }
                 }
             }
+            LRESULT(0)
+        }
+        WM_APP_REOPEN => {
+            // Re-create the settings window (language / RTL layout change).
+            let old = APP
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.as_mut().and_then(|app| app.hwnd_settings.take()));
+            if let Some(hwnd) = old {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+            }
+            show_settings_window();
             LRESULT(0)
         }
         WM_APP_STOP => {
@@ -334,6 +359,20 @@ unsafe extern "system" fn tray_proc(
     }
 }
 
+fn current_lang() -> Lang {
+    APP.lock()
+        .ok()
+        .and_then(|guard| {
+            guard.as_ref().and_then(|app| {
+                app.config
+                    .lock()
+                    .ok()
+                    .map(|cfg| i18n::resolve(&cfg.language))
+            })
+        })
+        .unwrap_or(Lang::En)
+}
+
 fn current_mic_muted() -> bool {
     APP.lock()
         .ok()
@@ -354,11 +393,12 @@ fn update_tray_state(muted: bool) {
         if let Some(app) = guard.as_mut() {
             app.mic_muted = muted;
             let icon = if muted { app.icon_muted } else { app.icon_live };
-            let tip = if muted {
-                "MicSwitchLite — microphone muted"
-            } else {
-                "MicSwitchLite — microphone live"
-            };
+            let lang = app
+                .config
+                .lock()
+                .map(|cfg| i18n::resolve(&cfg.language))
+                .unwrap_or(Lang::En);
+            let tip = i18n::t(lang, if muted { Key::TrayMuted } else { Key::TrayLive });
             app.tray.update(icon, tip);
             if let Some(settings_hwnd) = app.hwnd_settings {
                 unsafe {
@@ -416,6 +456,15 @@ fn show_settings_window() {
             LPARAM(0),
         );
     });
+    let relayout_tray = tray_hwnd.0 as isize;
+    let on_relayout = Box::new(move || unsafe {
+        let _ = PostMessageW(
+            Some(HWND(relayout_tray as *mut c_void)),
+            WM_APP_REOPEN,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    });
     let ctx = Arc::new(SettingsContext {
         config,
         devices_input,
@@ -423,6 +472,7 @@ fn show_settings_window() {
         on_apply,
         on_run_at_login,
         on_exit,
+        on_relayout,
     });
     match settings::create(tray_hwnd, Arc::clone(&ctx)) {
         Ok(hwnd) => {
@@ -972,25 +1022,9 @@ pub fn run(options: AppOptions) -> Result<(), String> {
         }
     }
     update::cleanup_old_exe();
-    // Single instance.
-    unsafe {
-        let mutex = CreateMutexW(None, true, w!("Local\\MicSwitchLite"))
-            .map_err(|e| format!("CreateMutexW failed: {e}"))?;
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            let _ = MessageBoxW(
-                None,
-                w!("MicSwitchLite is already running."),
-                w!("MicSwitchLite"),
-                MB_OK | MB_ICONWARNING,
-            );
-            return Ok(());
-        }
-        let _ = mutex;
-    }
-    unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    }
 
+    // Load the config first so the single-instance notice can use the
+    // configured UI language.
     let config_path = options
         .config_path
         .clone()
@@ -1002,6 +1036,32 @@ pub fn run(options: AppOptions) -> Result<(), String> {
     if !config_path.exists() {
         let _ = config.save(&config_path);
     }
+    let lang = i18n::resolve(&config.language);
+
+    // Single instance.
+    unsafe {
+        let mutex = CreateMutexW(None, true, w!("Local\\MicSwitchLite"))
+            .map_err(|e| format!("CreateMutexW failed: {e}"))?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let body = wide_i18n(i18n::t(lang, Key::DlgAlreadyRunning));
+            let title: Vec<u16> = "MicSwitchLite"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let _ = MessageBoxW(
+                None,
+                windows::core::PCWSTR(body.as_ptr()),
+                windows::core::PCWSTR(title.as_ptr()),
+                MB_OK | MB_ICONWARNING,
+            );
+            return Ok(());
+        }
+        let _ = mutex;
+    }
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
     {
         let logging = config.logging.clone();
         let log_path = resolve_log_path(&config_path, &logging);
@@ -1033,15 +1093,19 @@ pub fn run(options: AppOptions) -> Result<(), String> {
             .unwrap_or(false)
     };
 
+    let tray_tip = i18n::t(
+        lang,
+        if initial_muted {
+            Key::TrayMuted
+        } else {
+            Key::TrayLive
+        },
+    );
     let tray = TrayIcon::add(
         tray_hwnd,
         WM_APP_TRAY,
         if initial_muted { icon_muted } else { icon_live },
-        if initial_muted {
-            "MicSwitchLite — microphone muted"
-        } else {
-            "MicSwitchLite — microphone live"
-        },
+        tray_tip,
     )
     .map_err(|e| format!("tray: {e}"))?;
 

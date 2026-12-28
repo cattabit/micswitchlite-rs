@@ -462,7 +462,9 @@ fn update_drag(state: &mut OverlayState) {
         },
         DragKind::Resize => {
             let candidate = drag.start_width as i64 + dx.max(dy) as i64;
-            let new_size = candidate.clamp(MIN_SIZE as i64, MAX_SIZE as i64) as u32;
+            // Resize in 10 px steps (same step as the settings slider).
+            let snapped = ((candidate + 5) / 10) * 10;
+            let new_size = snapped.clamp(MIN_SIZE as i64, MAX_SIZE as i64) as u32;
             if new_size != state.size {
                 state.size = new_size;
                 let _ = paint(state);

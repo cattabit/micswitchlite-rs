@@ -12,8 +12,9 @@ assets.
 |---|---|
 | `src/main.rs` | CLI entry point, argument parser, all one-shot CLI commands (`list`, `state`, `mute`, `unmute`, `toggle`, `volume`, `play`, `listen`, `overlay`, `inject`, `capture`, `icon`, `update`), `app` mode dispatch. |
 | `src/app.rs` | Tray application runtime: single-instance mutex, hidden tray window + tray icon, runtime thread (hooks, action runners, overlay, notifier), state watcher, settings-window lifecycle, tray menu commands, update check/install dialogs, power-resume handling. |
-| `src/settings.rs` | Raw-Win32 settings window: controls built in code, auto-apply on every change, hotkey capture buttons, live state sync, config validation feedback. |
+| `src/settings.rs` | Raw-Win32 settings window: native group boxes, default Windows UI font (`NONCLIENTMETRICS.lfMessageFont`), localized labels and language selector (window re-created on switch), mirrored RTL layout for Arabic/Hebrew (`WS_EX_RTLREADING`, manual x-mirroring), 10 px size slider steps, auto-apply on every change, hotkey capture buttons, live state sync, config validation feedback. |
 | `src/tray.rs` | `Shell_NotifyIcon` wrapper, tray icon generated from the rasterizer (`CreateIconIndirect`), popup menu. |
+| `src/i18n.rs` | UI localization: 18 language tables (static arrays indexed by `Key`), `Lang` codes/native names/RTL flags, system UI language detection (`GetUserDefaultUILanguage`), `language` config resolution. |
 | `src/config.rs` | JSON config model, defaults, validation, atomic save, portable-mode path resolution. |
 | `src/autostart.rs` | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` toggle. |
 | `src/audio.rs` | Core Audio: endpoint enumeration, mute / volume get-set, device-spec resolution, `all` aggregation, volume repeat helper. COM initialized per call (STA, tolerates an already-initialized MTA thread). |
