@@ -25,7 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDC_ARROW, IDYES, LoadCursorW, MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_OK,
     MB_YESNO, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW,
     SetForegroundWindow, TranslateMessage, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_RBUTTONUP, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_POWERBROADCAST, WM_RBUTTONUP, WNDCLASSEXW,
+    WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -33,7 +34,7 @@ use crate::action::{Action, ActionRunner};
 use crate::audio::{self, Flow};
 use crate::config::{Config, HotkeyCfg, MuteMode};
 use crate::hotkey::{self, HotkeyDef, HotkeyEvent, HotkeyHandle, HotkeyMode, HotkeyState};
-use crate::overlay::{OverlayHandle, OverlayOptions};
+use crate::overlay::{OverlayHandle, OverlayOptions, position_on_screen};
 use crate::settings::{self, MSG_SETTINGS_DESTROYED, MSG_SETTINGS_STATE, SettingsContext};
 use crate::sound::{Notifier, SoundSpec};
 use crate::tray::{self, CMD_CHECK_UPDATE, CMD_EXIT, CMD_SHOW, CMD_TOGGLE_MUTE, TrayIcon};
@@ -244,7 +245,8 @@ unsafe extern "system" fn tray_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_NCCREATE => LRESULT(1),
+        // Let DefWindowProc store the window caption.
+        WM_NCCREATE => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
         WM_APP_TRAY => {
             let event = lparam.0 as u32;
             match event {
@@ -292,6 +294,16 @@ unsafe extern "system" fn tray_proc(
         WM_APP_STOP => {
             request_exit(hwnd);
             LRESULT(0)
+        }
+        WM_POWERBROADCAST => {
+            // After sleep/resume re-apply the runtime config: hooks are rebuilt,
+            // the overlay is raised and the microphone state is re-read.
+            // PBT_APMRESUMESUSPEND = 0x07, PBT_APMRESUMEAUTOMATIC = 0x12.
+            let event = wparam.0 as u32;
+            if event == 0x07 || event == 0x12 {
+                send_rt(RtMsg::Apply);
+            }
+            LRESULT(1)
         }
         WM_DESTROY => {
             unsafe {
@@ -634,8 +646,9 @@ impl Runtime {
         if overlay_cfg.enabled {
             let visibility = overlay_cfg.visibility_mode();
             let muted = self.last_mic.unwrap_or(false);
+            // Ignore a stored position whose monitor is no longer connected.
             let position = match (overlay_cfg.x, overlay_cfg.y) {
-                (Some(x), Some(y)) => Some((x, y)),
+                (Some(x), Some(y)) if position_on_screen(x, y, overlay_cfg.size) => Some((x, y)),
                 _ => None,
             };
             if let Some(handle) = &self.overlay {
@@ -644,6 +657,7 @@ impl Runtime {
                 handle.set_locked(overlay_cfg.locked);
                 handle.set_visibility(visibility);
                 handle.set_muted(muted);
+                handle.raise();
                 if let Some((x, y)) = position {
                     handle.set_position(x, y);
                 }

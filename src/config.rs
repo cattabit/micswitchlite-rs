@@ -185,13 +185,48 @@ impl Default for Config {
     }
 }
 
+/// Marker file placed next to the exe to enable portable mode: the config
+/// then lives in the same folder (`config.json`) instead of `%APPDATA%`.
+pub const PORTABLE_MARKER: &str = "portable.txt";
+
+/// True when the portable marker sits next to the running executable.
+pub fn is_portable() -> bool {
+    match std::env::current_exe() {
+        Ok(exe) => exe
+            .parent()
+            .map(|dir| dir.join(PORTABLE_MARKER).is_file())
+            .unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+fn appdata_config_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("MicSwitchLite").join("config.json")
+}
+
+/// Config path for a given executable path: in portable mode (marker file
+/// next to the exe) the config lives in the same folder (`config.json`),
+/// otherwise in `%APPDATA%\MicSwitchLite\config.json`.
+pub fn config_path_for_exe(exe: &Path) -> PathBuf {
+    if let Some(dir) = exe.parent() {
+        if dir.join(PORTABLE_MARKER).is_file() {
+            return dir.join("config.json");
+        }
+    }
+    appdata_config_path()
+}
+
 impl Config {
-    /// Default location: `%APPDATA%\MicSwitchLite\config.json`.
+    /// Default location: `<exe dir>\config.json` in portable mode,
+    /// `%APPDATA%\MicSwitchLite\config.json` otherwise.
     pub fn default_path() -> PathBuf {
-        let base = std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-        base.join("MicSwitchLite").join("config.json")
+        match std::env::current_exe() {
+            Ok(exe) => config_path_for_exe(&exe),
+            Err(_) => appdata_config_path(),
+        }
     }
 
     /// Loads the config; missing or malformed files fall back to defaults
@@ -408,5 +443,18 @@ mod tests {
         };
         assert_eq!(cfg.gestures().unwrap().len(), 1);
         assert!(HotkeyCfg::default().gestures().unwrap().is_empty());
+    }
+
+    #[test]
+    fn portable_mode_uses_config_next_to_exe() {
+        let dir = std::env::temp_dir().join(format!("msl-cfg-portable-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("micswitchlite.exe");
+        let standard = config_path_for_exe(&exe);
+        assert!(standard.ends_with(Path::new("MicSwitchLite").join("config.json")));
+        fs::write(dir.join(PORTABLE_MARKER), "portable\n").unwrap();
+        assert_eq!(config_path_for_exe(&exe), dir.join("config.json"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -85,7 +85,6 @@ const ID_BTN_EXIT: i32 = 191;
 const ID_STATUS: i32 = 192;
 
 const CLASS_NAME: PCWSTR = w!("MicSwitchLiteSettings");
-const WINDOW_TITLE: PCWSTR = w!("MicSwitchLite");
 const CAPTURE_HINT: PCWSTR = w!("Press keys / mouse button… (Esc cancels)");
 
 const EXTRA_LABELS: [&str; 5] = ["Toggle", "Mute", "Un-mute", "Push-to-talk", "Push-to-mute"];
@@ -952,7 +951,8 @@ unsafe extern "system" fn settings_proc(
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
             }
         }
-        return LRESULT(1);
+        // Let DefWindowProc see WM_NCCREATE so the window caption is stored.
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
     if msg == WM_NCDESTROY {
         unsafe {
@@ -1110,10 +1110,16 @@ pub fn create(owner: HWND, ctx: Arc<SettingsContext>) -> Result<HWND, String> {
                 & !windows::Win32::UI::WindowsAndMessaging::WS_THICKFRAME.0
                 & !windows::Win32::UI::WindowsAndMessaging::WS_MAXIMIZEBOX.0,
         );
+        let title = if crate::config::is_portable() {
+            "MicSwitchLite (portable)"
+        } else {
+            "MicSwitchLite"
+        };
+        let title_w = wide(title);
         let created = CreateWindowExW(
             Default::default(),
             CLASS_NAME,
-            WINDOW_TITLE,
+            PCWSTR(title_w.as_ptr()),
             style,
             120,
             80,

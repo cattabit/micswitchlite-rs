@@ -41,7 +41,7 @@ jobs:
             throw "Tag $tag does not match Cargo.toml version $version (bump the version first)."
           }
           $hash = (Get-Content dist/micswitchlite.exe.sha256 -Raw).Trim()
-          $notes = "Automated release $tag (version $version). SHA-256: $hash"
+          $notes = "Automated release $tag (version $version). SHA-256 of micswitchlite.exe: $hash. Standard build keeps its settings in %APPDATA%\\MicSwitchLite; the portable zip (`MicSwitchLite-$version-portable.zip`) stores config.json next to the exe."
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "notes=$notes" >> $env:GITHUB_OUTPUT
           Write-Output "tag=$tag"
@@ -52,9 +52,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
+          $assets = @(Get-ChildItem dist -File | ForEach-Object { $_.FullName })
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag dist/micswitchlite.exe dist/micswitchlite.exe.sha256 dist/version.txt --clobber
+            gh release upload $tag @assets --clobber
           } else {
-            gh release create $tag dist/micswitchlite.exe dist/micswitchlite.exe.sha256 dist/version.txt --title "MicSwitchLite $tag" --notes "${{ steps.meta.outputs.notes }}"
+            gh release create $tag @assets --title "MicSwitchLite $tag" --notes "${{ steps.meta.outputs.notes }}"
           }

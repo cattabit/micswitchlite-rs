@@ -6,4 +6,4 @@
 pub mod raster;
 mod window;
 
-pub use window::{OverlayHandle, OverlayOptions, VisibilityMode};
+pub use window::{OverlayHandle, OverlayOptions, VisibilityMode, position_on_screen};

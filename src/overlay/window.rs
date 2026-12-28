@@ -14,7 +14,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BeginPaint,
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, GetDC,
-    HDC, HGDIOBJ, PAINTSTRUCT, ReleaseDC, SelectObject,
+    HDC, HGDIOBJ, MONITOR_DEFAULTTONULL, MonitorFromRect, PAINTSTRUCT, ReleaseDC, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -24,12 +24,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE,
     GWLP_USERDATA, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
-    IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SM_CXSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_CAPTURECHANGED, WM_DESTROY,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCCREATE,
-    WM_NCDESTROY, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    HWND_TOPMOST, IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SM_CXSCREEN, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_CAPTURECHANGED,
+    WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
@@ -50,6 +50,7 @@ const MSG_SET_VISIBILITY: u32 = MSG_BASE + 4;
 const MSG_SET_SIZE: u32 = MSG_BASE + 5;
 const MSG_SET_POS: u32 = MSG_BASE + 6;
 const MSG_SHUTDOWN: u32 = MSG_BASE + 7;
+const MSG_RAISE: u32 = MSG_BASE + 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -210,6 +211,11 @@ impl OverlayHandle {
         self.post(MSG_SET_POS, 0, packed as isize);
     }
 
+    /// Re-asserts topmost z-order (e.g. after sleep/resume or a fullscreen app).
+    pub fn raise(&self) {
+        self.post(MSG_RAISE, 0, 0);
+    }
+
     pub fn stop(&mut self) {
         if let Some(thread) = self.thread.take() {
             self.post(MSG_SHUTDOWN, 0, 0);
@@ -221,6 +227,22 @@ impl OverlayHandle {
 impl Drop for OverlayHandle {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// True when the square `(x, y, size)` overlaps at least one connected
+/// monitor (used to ignore a saved position on a monitor that was unplugged).
+pub fn position_on_screen(x: i32, y: i32, size: u32) -> bool {
+    let rect = RECT {
+        left: x,
+        top: y,
+        right: x.saturating_add(size as i32),
+        bottom: y.saturating_add(size as i32),
+    };
+    unsafe {
+        // MONITOR_DEFAULTTONULL (0) returns null when nothing intersects.
+        let monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONULL);
+        !monitor.0.is_null()
     }
 }
 
@@ -508,7 +530,7 @@ fn paint(state: &OverlayState) -> Result<(), String> {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_NCCREATE {
-        return LRESULT(1);
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
     if msg == WM_NCDESTROY {
         unsafe {
@@ -603,6 +625,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     0,
                     0,
                     SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                )
+            };
+            LRESULT(0)
+        }
+        MSG_RAISE => {
+            let _ = unsafe {
+                SetWindowPos(
+                    state.hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                 )
             };
             LRESULT(0)

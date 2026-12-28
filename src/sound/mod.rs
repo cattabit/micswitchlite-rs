@@ -146,7 +146,19 @@ impl Notifier {
                     }
                     match spec.load() {
                         Ok(clip) => {
-                            if let Err(e) = play(worker_output.as_deref(), &clip, worker_volume) {
+                            let mut result =
+                                play(worker_output.as_deref(), &clip, worker_volume);
+                            if result.is_err() {
+                                // The configured output device may have been
+                                // unplugged: fall back to the default output.
+                                if let Some(configured) = &worker_output {
+                                    eprintln!(
+                                        "notification output `{configured}` is unavailable; using the default output"
+                                    );
+                                    result = play(None, &clip, worker_volume);
+                                }
+                            }
+                            if let Err(e) = result {
                                 eprintln!("notification playback failed: {e}");
                             }
                         }

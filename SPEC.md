@@ -3,6 +3,10 @@
 Independent lightweight reimplementation of MicSwitch's feature set for Windows.
 Not a clone: own code, own config format, own icons/sounds, no imported settings.
 
+> User documentation: [README](README.md) · [Configuration](docs/CONFIGURATION.md) ·
+> [Architecture](docs/ARCHITECTURE.md) · [Releasing](docs/RELEASING.md) ·
+> [Changelog](CHANGELOG.md)
+
 ## Fixed decisions
 
 | Item | Decision |
@@ -15,14 +19,14 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 | Hotkeys | Low-level hooks `WH_KEYBOARD_LL` + `WH_MOUSE_LL`; Click (toggle) and Hold; suppress; ignore modifiers; XButton1/2; separate hotkeys per action (main set + output set) |
 | Notifications | WAV only (own tones synthesized in-project, custom files allowed); playback via WASAPI shared mode on selected `IMMDevice`; per-playback volume by sample scaling; no MP3 |
 | Overlay | Own layered topmost window; lock = click-through; opacity; drag/resize; visibility Always/Never/WhenMuted/WhenUnmuted; `.ico`/`.png` icons only, no GIF; "live" indicator = blinking own icon drawn by app |
-| Tray | `Shell_NotifyIcon`, state icon + menu (Show / Mute-Unmute / Exit) |
+| Tray | `Shell_NotifyIcon`, state icon + menu (Show / Mute-Unmute / Check for updates... / Exit) |
 | Settings UI | Raw Win32 controls + hotkey recorder |
-| Config | Own JSON in `%APPDATA%\MicSwitchLite\config.json`; no import of old MicSwitch config |
+| Config | Own JSON in `%APPDATA%\MicSwitchLite\config.json`; **portable mode**: `portable.txt` next to the exe switches it to `config.json` in the exe folder (no `%APPDATA%` writes, window title `MicSwitchLite (portable)`); `--config <path>` overrides both; no import of old MicSwitch config |
 | Autostart | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
 | Single instance | Named mutex |
 | Updater | Own WinHTTP updater against GitHub Releases (`latest/download/version.txt`, `latest/download/micswitchlite.exe.sha256`, `latest/download/micswitchlite.exe`; streaming SHA-256; running exe renamed to `micswitchlite.old.exe`, swapped in place, deleted next start; default feed `https://github.com/cattabit/micswitchlite-rs/releases/latest/download`, overridable via `--base`/`MICSWITCHLITE_UPDATE_BASE`) |
 | Signing | None for v1; free path only — SignPath Foundation after public release; own SHA-256 in releases until then |
-| CI | GitHub Actions workflows in repo (`ci.yml` on push/PR: fmt, clippy, tests, package + size gate, smoke metrics; `release.yml`: v* tag or manual button -> GitHub Release assets). Optional Windows VM for audio/hook integration tests still TODO |
+| CI | GitHub Actions workflows in repo (`ci.yml` on push/PR: fmt, clippy, tests, package + size gate, smoke metrics; `release.yml`: v* tag or manual button -> GitHub Release assets incl. portable ZIP). Local integration script `scripts/integration-tests.ps1` (38 checks) runs on a real desktop; a clean Windows VM pass is still TODO |
 | Repo name | `micswitchlite-rs` (Forgejo origin; GitHub mirror/public later) |
 | License | MIT (own code). No code, icons, sounds or docs copied from upstream; upstream is archived, unlicensed (all rights reserved), .NET 6 EOL |
 
@@ -44,20 +48,23 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 - [x] Config persistence + defaults + validation (JSON, atomic write, serde defaults, validate())
 - [x] Autostart toggle, single instance
 - [ ] Logging to file
-- [x] Size gate <= 3 MB, smoke metrics (start/RSS) — release exe 1,028,608 B (~1004 KiB), `list input` median ~37.5 ms, tray idle ~13.7 MiB WS / 2.4 MiB private
+- [x] Size gate <= 3 MB, smoke metrics (start/RSS) — release exe 1,030,144 B (~1006 KiB), `list input` median ~32.9 ms, tray idle ~13.7 MiB WS / 2.4 MiB private
+- [x] Portable edition: `portable.txt` marker -> `config.json` next to the exe, `%APPDATA%` untouched, portable ZIP in release assets
+- [x] Integration tests: `scripts/integration-tests.ps1` — 38 end-to-end checks (audio CLI, hooks via listen/inject, overlay geometry/pixel, tray app incl. hotkeys/sync/menu/exit, portable mode, local updater feed, single instance); skips sections whose prerequisites are missing
+- [x] Edge cases: sleep/resume re-applies runtime (hooks rebuilt, overlay raised, state re-read); saved overlay position ignored if its monitor is gone; notification output falls back to the default device when unplugged; console detached in app mode (no stray console window)
 
 ## Work plan (phases)
 
 | # | Phase | Est. |
 |---|---|---|
 | 0 | Spec & decisions (this document) | done |
-| 1 | Core Audio skeleton + CLI (list/state/mute/unmute/toggle/volume) + tests | ~done (MVP) |
-| 2 | Hotkeys: hook thread, gesture parser, Click/Hold, suppress, mouse XButtons; full hotkey set + output-volume hotkeys | 8–14 h |
-| 3 | WAV notifications (own tones) + WASAPI playback to selected endpoint | 6–10 h |
-| 4 | Overlay window (layered, drag/resize/lock, visibility modes, blink, custom icons) | 8–14 h |
+| 1 | Core Audio skeleton + CLI (list/state/mute/unmute/toggle/volume) + tests | done (MVP) |
+| 2 | Hotkeys: hook thread, gesture parser, Click/Hold, suppress, mouse XButtons; full hotkey set + output-volume hotkeys | done |
+| 3 | WAV notifications (own tones) + WASAPI playback to selected endpoint | done |
+| 4 | Overlay window (layered, drag/resize/lock, visibility modes, blink, custom icons) | done |
 | 5 | Main settings window (raw Win32), tray, config JSON, autostart, single instance, "all microphones" | done |
 | 6 | Updater (GitHub Releases via WinHTTP), packaging, CI/release pipeline, size metrics | done |
-| 7 | Integration tests on VM (SendInput/LL hook, VB-Cable), edge cases (sleep/resume, DPI, multi-monitor), polish | 6–10 h |
+| 7 | Integration tests, edge cases (sleep/resume, multi-monitor), portable edition, documentation, polish | done (local integration script + docs; clean-VM/VB-Cable pass still open) |
 
 ## Known constraints / pitfalls
 
@@ -65,6 +72,6 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
   be < ~300 ms (only match + post message to audio thread).
 - LL hooks do not see secure desktop (UAC, Ctrl+Alt+Del, lock screen).
 - COM: STA; endpoints can disappear (hot-unplug) - all calls fallible.
-- Overlay: multi-monitor + DPI awareness; restore position only if the monitor exists.
+- Overlay: multi-monitor + DPI awareness; restore position only if the monitor exists (implemented via `MonitorFromRect` + `MONITOR_DEFAULTTONULL`).
 - No admin rights required by the app; no UAC prompt.
 - Unsigned exe: SmartScreen "Run anyway" expected until SignPath signing is set up.

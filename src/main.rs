@@ -932,6 +932,12 @@ fn main() {
     update::cleanup_old_exe();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.is_empty() || argv[0] == "app" {
+        // The tray application is a GUI: detach from the console so launching
+        // it from Explorer does not leave a black console window behind.
+        // CLI subcommands never reach this branch and keep stdout/stderr.
+        unsafe {
+            let _ = windows::Win32::System::Console::FreeConsole();
+        }
         let mut options = app::AppOptions::default();
         let mut i = if argv.is_empty() { 0 } else { 1 };
         while i < argv.len() {

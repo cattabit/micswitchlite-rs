@@ -1,0 +1,436 @@
+param(
+    [string]$Exe = "dist/micswitchlite.exe",
+    [int]$Port = 8795,
+    [switch]$SkipUi,
+    [switch]$KeepTemp
+)
+# End-to-end integration tests against the packaged release binary.
+# Covers real audio devices, low-level hooks (via `inject`), the overlay
+# window, the tray application (settings window, hotkeys, external state
+# sync, tray menu, exit), portable mode, the local updater feed and the
+# single-instance mutex. Sections whose prerequisites are missing are skipped.
+$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName System.Drawing
+Add-Type @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class It {
+    public struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint = "FindWindowW")] static extern IntPtr FindWindowNative(string cls, string title);
+    // NOTE: PowerShell converts $null to "" for string P/Invoke parameters,
+    // which turns "any title" into "empty title"; go through C# so the second
+    // argument is a real NULL pointer.
+    public static IntPtr FindClass(string cls) { return FindWindowNative(cls, null); }
+    public static IntPtr FindClassTitle(string cls, string title) { return FindWindowNative(cls, title); }
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder sb, int max);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr ctx);
+    public delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumProc cb, IntPtr l);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder sb, int max);
+    public static bool ClickButton(IntPtr dlg, string label) {
+        IntPtr target = IntPtr.Zero;
+        EnumChildWindows(dlg, (h, l) => {
+            var cls = new StringBuilder(64); GetClassNameW(h, cls, 64);
+            if (cls.ToString() == "Button") {
+                var sb = new StringBuilder(256); GetWindowTextW(h, sb, 256);
+                if (sb.ToString().ToUpperInvariant().Contains(label.ToUpperInvariant())) { target = h; return false; }
+            }
+            return true;
+        }, IntPtr.Zero);
+        if (target == IntPtr.Zero) return false;
+        SendMessageW(target, 0x00F5, IntPtr.Zero, IntPtr.Zero); // BM_CLICK
+        return true;
+    }
+    public static int[] RectOf(IntPtr h) {
+        RECT r; GetWindowRect(h, out r);
+        return new int[] { r.Left, r.Top, r.Right, r.Bottom };
+    }
+    public static string TitleOf(IntPtr h) {
+        if (h == IntPtr.Zero) return "";
+        var sb = new StringBuilder(512); GetWindowTextW(h, sb, 512); return sb.ToString();
+    }
+}
+"@
+[void][It]::SetProcessDpiAwarenessContext([IntPtr](-4))
+
+Set-Location (Split-Path -Parent $PSScriptRoot)
+$exe = (Resolve-Path $Exe).Path
+$script:passed = 0
+$script:failed = 0
+$script:skipped = 0
+function Pass([string]$name) { $script:passed++; Write-Host "  [PASS] $name" }
+function Fail([string]$name, [string]$why) { $script:failed++; Write-Host "  [FAIL] $name :: $why" -ForegroundColor Red }
+function Skip([string]$name, [string]$why) { $script:skipped++; Write-Host "  [SKIP] $name :: $why" -ForegroundColor Yellow }
+function Check([string]$name, [bool]$condition, [string]$why = "") {
+    if ($condition) { Pass $name } else { Fail $name $why }
+}
+function Section([string]$title) { Write-Host ""; Write-Host "== $title" }
+
+function Quote-Arg([string]$a) { if ($a -match '\s') { return '"' + $a + '"' } return $a }
+
+function Run([string]$file, [string[]]$arguments, [int]$timeoutMs = 15000) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $file
+    $psi.Arguments = (($arguments | ForEach-Object { Quote-Arg $_ }) -join ' ')
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    if (-not $p.WaitForExit($timeoutMs)) {
+        try { $p.Kill() } catch { }
+        return @{ Out = ""; Err = "TIMEOUT"; Code = -99 }
+    }
+    $out = $p.StandardOutput.ReadToEnd()
+    $err = $p.StandardError.ReadToEnd()
+    return @{ Out = $out; Err = $err; Code = $p.ExitCode }
+}
+
+function StartBg([string]$file, [string[]]$arguments, [string]$outFile) {
+    $argLine = (($arguments | ForEach-Object { Quote-Arg $_ }) -join ' ')
+    $errFile = $outFile + ".err"
+    $outFile = $outFile + ".out"
+    if (Test-Path $outFile) { Remove-Item $outFile -Force }
+    if (Test-Path $errFile) { Remove-Item $errFile -Force }
+    return Start-Process -FilePath $file -ArgumentList $argLine -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+}
+
+function Stop-Bg($proc) {
+    if ($proc -and -not $proc.HasExited) {
+        try { $proc.Kill() } catch { }
+    }
+}
+function Read-BgLog([string]$outFile) {
+    $text = ""
+    foreach ($ext in @(".out", ".err")) {
+        $f = $outFile + $ext
+        if (Test-Path $f) { $text += (Get-Content $f -Raw -ErrorAction SilentlyContinue) }
+    }
+    return $text
+}
+
+function GetState([string]$flow = "input") {
+    $r = Run $exe @("state", $flow) 6000
+    if ($r.Code -ne 0) { return $null }
+    $line = ($r.Out -split "`r?`n" | Where-Object { $_ -match '^\s*\*\s*\[' } | Select-Object -First 1)
+    if (-not $line) { return $null }
+    $muted = $null; $volume = $null
+    if ($line -match '\[\s*(live|MUTED)\s*\]') { $muted = ($Matches[1] -eq 'MUTED') }
+    if ($line -match '([0-9]+(?:\.[0-9]+)?)%') { $volume = [double]$Matches[1] }
+    return @{ Muted = $muted; Volume = $volume; Line = $line.Trim() }
+}
+
+function SetMuted([bool]$muted) {
+    if ($muted) { $null = Run $exe @("mute", "input") 6000 } else { $null = Run $exe @("unmute", "input") 6000 }
+}
+
+function CheckboxState([IntPtr]$dlg, [int]$id) {
+    $c = [It]::GetDlgItem($dlg, $id)
+    if ($c -eq [IntPtr]::Zero) { return -1 }
+    $r = [It]::SendMessageW($c, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero)
+    return [int]$r
+}
+
+$tmp = Join-Path $env:TEMP ("msl-it-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+New-Item -ItemType Directory -Path $tmp | Out-Null
+
+Get-Process micswitchlite -ErrorAction SilentlyContinue | ForEach-Object {
+    try { $_.Kill() } catch { }
+}
+Start-Sleep -Milliseconds 300
+
+$orig = GetState
+$origMuted = $null
+if ($orig) { $origMuted = $orig.Muted }
+
+try {
+    # ---------------------------------------------------------------- audio CLI
+    Section "Audio CLI"
+    if (-not $orig) {
+        Skip "audio device checks" "no active input endpoint found"
+    } else {
+        Check "state reports a device" ($orig.Muted -ne $null -and $orig.Volume -ne $null) $orig.Line
+        SetMuted $true
+        Check "mute sets MUTED" ((GetState).Muted -eq $true)
+        SetMuted $false
+        Check "unmute sets live" ((GetState).Muted -eq $false)
+        $null = Run $exe @("toggle", "input") 6000
+        $toggled = (GetState).Muted
+        $null = Run $exe @("toggle", "input") 6000
+        Check "toggle flips state and back" ($toggled -eq $true -and (GetState).Muted -eq $false)
+        $target = 40
+        if ([math]::Abs($orig.Volume - $target) -lt 5) { $target = 60 }
+        $null = Run $exe @("volume", "$target", "input") 6000
+        $got = (GetState).Volume
+        Check "volume set/read roundtrip" ([math]::Abs($got - $target) -lt 1.0) "wanted $target got $got"
+        $null = Run $exe @("volume", "$([int][math]::Round($orig.Volume))", "input") 6000
+        $r = Run $exe @("play", "beep:440:40") 8000
+        Check "play beep exits 0" ($r.Code -eq 0) $r.Err
+    }
+
+    # ---------------------------------------------------------------- hotkeys
+    Section "Global hotkeys (listen + inject)"
+    if (-not $orig) {
+        Skip "hotkey tests" "no active input endpoint"
+    } else {
+        SetMuted $false
+        $log = Join-Path $tmp "listen_click"
+        $p = StartBg $exe @("listen", "--hotkey", "Ctrl+Alt+Shift+F11", "--action", "mic-toggle", "--once", "--max-seconds", "8") $log
+        Start-Sleep -Milliseconds 1500
+        $null = Run $exe @("inject", "--key", "Ctrl+Alt+Shift+F11", "--hold-ms", "60") 5000
+        $exited = $p.WaitForExit(9000)
+        Start-Sleep -Milliseconds 300
+        $out = Read-BgLog $log
+        Stop-Bg $p
+        Check "click hotkey triggers action" ($exited -and $out -match 'hotkey Ctrl\+Alt\+Shift\+F11: Pressed' -and $out -match '\[MUTED\]') $out
+        SetMuted $false
+
+        $log = Join-Path $tmp "listen_ptm"
+        $p = StartBg $exe @("listen", "--hotkey", "Ctrl+Alt+Shift+F10", "--action", "mic-ptm", "--max-seconds", "7") $log
+        Start-Sleep -Milliseconds 1500
+        $inj = StartBg $exe @("inject", "--key", "Ctrl+Alt+Shift+F10", "--hold-ms", "900") (Join-Path $tmp "inj_ptm")
+        Start-Sleep -Milliseconds 500
+        $mid = (GetState).Muted
+        $null = $inj.WaitForExit(4000)
+        Start-Sleep -Milliseconds 700
+        $after = (GetState).Muted
+        Stop-Bg $p
+        Stop-Bg $inj
+        Check "push-to-mute holds MUTED while held" ($mid -eq $true)
+        Check "push-to-mute unmutes on release" ($after -eq $false)
+        SetMuted $false
+
+        $log = Join-Path $tmp "listen_xbutton"
+        $p = StartBg $exe @("listen", "--hotkey", "Alt+XButton1", "--action", "mic-toggle", "--once", "--max-seconds", "7") $log
+        Start-Sleep -Milliseconds 1500
+        $null = Run $exe @("inject", "--key", "Alt+XButton1", "--hold-ms", "60") 5000
+        $exited = $p.WaitForExit(8000)
+        Start-Sleep -Milliseconds 300
+        $out = Read-BgLog $log
+        Stop-Bg $p
+        Check "mouse XButton hotkey works" ($exited -and $out -match 'hotkey Alt\+XButton1: Pressed') $out
+        if ($origMuted -ne $null) { SetMuted $origMuted }
+    }
+
+    # ---------------------------------------------------------------- overlay
+    Section "Overlay (CLI)"
+    $hasDesktop = $true
+    try { $bmp = New-Object System.Drawing.Bitmap 1, 1; $bmp.Dispose() } catch { $hasDesktop = $false }
+    if ($SkipUi -or -not $hasDesktop) {
+        Skip "overlay window tests" "no interactive desktop"
+    } else {
+        $log = Join-Path $tmp "overlay"
+        $p = StartBg $exe @("overlay", "--pos", "200,200", "--size", "120", "--muted", "--max-seconds", "4") $log
+        Start-Sleep -Milliseconds 1300
+        $h = [It]::FindClass("MicSwitchLiteOverlay")
+        Check "overlay window exists" ($h -ne [IntPtr]::Zero)
+        if ($h -ne [IntPtr]::Zero) {
+            $r = [It]::RectOf($h)
+            Check "overlay at 200,200 size 120" ($r[0] -eq 200 -and $r[1] -eq 200 -and ($r[2] - $r[0]) -eq 120 -and ($r[3] - $r[1]) -eq 120) ("rect: " + ($r -join ","))
+            try {
+                $bmp = New-Object System.Drawing.Bitmap 1, 1
+                $g = [System.Drawing.Graphics]::FromImage($bmp)
+                $g.CopyFromScreen(260, 260, 0, 0, (New-Object System.Drawing.Size 1, 1))
+                $c = $bmp.GetPixel(0, 0)
+                $g.Dispose(); $bmp.Dispose()
+                Check "muted overlay center is red slash" ($c.R -gt ($c.G + 40)) ("rgb=" + $c.R + "," + $c.G + "," + $c.B)
+            } catch {
+                Skip "overlay pixel check" $_.Exception.Message
+            }
+        }
+        $null = $p.WaitForExit(7000)
+        Start-Sleep -Milliseconds 300
+        Check "overlay closes on timeout" ([It]::FindClass("MicSwitchLiteOverlay") -eq [IntPtr]::Zero)
+        Stop-Bg $p
+    }
+
+    # ---------------------------------------------------------------- tray app
+    Section "Tray application (settings window, hotkeys, sync, menu, exit)"
+    if ($SkipUi -or -not $hasDesktop -or -not $orig) {
+        Skip "tray app e2e" "needs interactive desktop and an input device"
+    } else {
+        SetMuted $false
+        $cfgPath = Join-Path $tmp "app.json"
+        $cfg = @{
+            version                  = 1
+            microphone               = ""
+            initial_state            = "any"
+            mute_mode                = "toggle"
+            hotkey                   = @{ key = "Ctrl+Alt+Shift+F11"; alternative = ""; suppress = $true; ignore_modifiers = $false }
+            advanced_hotkeys_enabled = $false
+            notifications            = @{ enabled = $false }
+            overlay                  = @{ enabled = $true; x = 260; y = 160; size = 100; opacity = 100; locked = $false; visibility = "always" }
+            start_minimized          = $false
+            minimize_on_close        = $true
+            run_at_login             = $false
+        } | ConvertTo-Json -Depth 6
+        [System.IO.File]::WriteAllText($cfgPath, $cfg)
+        $log = Join-Path $tmp "app"
+        $p = StartBg $exe @("app", "--config", $cfgPath, "--show", "--max-seconds", "60") $log
+        Start-Sleep -Milliseconds 2400
+        $sw = [It]::FindClass("MicSwitchLiteSettings")
+        $tray = [It]::FindClass("MicSwitchLiteTray")
+        Check "settings window opened" ($sw -ne [IntPtr]::Zero -and [It]::IsWindowVisible($sw))
+        Check "tray window exists" ($tray -ne [IntPtr]::Zero)
+        Check "overlay created by app" ([It]::FindClass("MicSwitchLiteOverlay") -ne [IntPtr]::Zero)
+
+        $null = Run $exe @("inject", "--key", "Ctrl+Alt+Shift+F11", "--hold-ms", "60") 5000
+        Start-Sleep -Milliseconds 900
+        $afterHotkey = (GetState).Muted
+        Check "app hotkey toggles mic" ($afterHotkey -eq $true)
+        $box = CheckboxState $sw 102
+        Check "settings Muted checkbox follows hotkey" ($box -eq 1) "checkbox=$box"
+        $null = Run $exe @("inject", "--key", "Ctrl+Alt+Shift+F11", "--hold-ms", "60") 5000
+        Start-Sleep -Milliseconds 900
+        Check "second hotkey returns to live" ((GetState).Muted -eq $false)
+        Check "settings checkbox back to 0" ((CheckboxState $sw 102) -eq 0)
+
+        $null = Run $exe @("mute", "input") 6000
+        Start-Sleep -Milliseconds 1400
+        Check "external CLI mute syncs into settings" ((CheckboxState $sw 102) -eq 1)
+        $null = Run $exe @("unmute", "input") 6000
+        Start-Sleep -Milliseconds 1400
+        Check "external CLI unmute syncs into settings" ((CheckboxState $sw 102) -eq 0)
+
+        [void][It]::PostMessageW($tray, 0x0111, [IntPtr]2, [IntPtr]::Zero) # CMD_TOGGLE_MUTE
+        Start-Sleep -Milliseconds 1000
+        Check "tray menu toggle mutes" ((GetState).Muted -eq $true)
+        [void][It]::PostMessageW($tray, 0x0111, [IntPtr]2, [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 1000
+        Check "tray menu toggle unmutes" ((GetState).Muted -eq $false)
+
+        $close = [It]::GetDlgItem($sw, 190)
+        [void][It]::SendMessageW($close, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) # BM_CLICK Close
+        Start-Sleep -Milliseconds 600
+        Check "Close hides settings (minimize on close)" (-not [It]::IsWindowVisible($sw))
+        [void][It]::PostMessageW($tray, 0x0111, [IntPtr]1, [IntPtr]::Zero) # CMD_SHOW
+        Start-Sleep -Milliseconds 700
+        Check "tray Show reopens settings" ([It]::IsWindowVisible($sw))
+
+        [void][It]::PostMessageW($tray, 0x0111, [IntPtr]3, [IntPtr]::Zero) # CMD_EXIT
+        $exited = $p.WaitForExit(6000)
+        Start-Sleep -Milliseconds 300
+        Check "tray Exit terminates app and windows" ($exited -and [It]::FindClass("MicSwitchLiteSettings") -eq [IntPtr]::Zero -and [It]::FindClass("MicSwitchLiteOverlay") -eq [IntPtr]::Zero)
+        Stop-Bg $p
+        try {
+            $saved = Get-Content $cfgPath -Raw | ConvertFrom-Json
+            Check "config saved and valid after session" ($saved.version -eq 1)
+        } catch {
+            Fail "config saved and valid after session" $_.Exception.Message
+        }
+    }
+
+    # ---------------------------------------------------------------- portable
+    Section "Portable mode"
+    $pdir = Join-Path $tmp "portable"
+    New-Item -ItemType Directory -Path $pdir | Out-Null
+    $pexe = Join-Path $pdir "micswitchlite.exe"
+    Copy-Item $exe $pexe
+    [System.IO.File]::WriteAllText((Join-Path $pdir "portable.txt"), "portable`r`n")
+    $appdataCfg = Join-Path $env:APPDATA "MicSwitchLite\config.json"
+    $appdataBefore = $null
+    if (Test-Path $appdataCfg) { $appdataBefore = (Get-FileHash $appdataCfg -Algorithm SHA256).Hash }
+    $log = Join-Path $tmp "portable"
+    if ($SkipUi -or -not $hasDesktop) {
+        $r = Run $pexe @("list", "input") 8000
+        Check "portable exe runs" ($r.Code -eq 0) $r.Err
+    } else {
+        $p = StartBg $pexe @("app", "--show", "--max-seconds", "4") $log
+        Start-Sleep -Milliseconds 2200
+        $sw = [It]::FindClass("MicSwitchLiteSettings")
+        $title = [It]::TitleOf($sw)
+        Check "portable settings window title" ($title -match '\(portable\)') "title='$title'"
+        Check "portable config created next to exe" (Test-Path (Join-Path $pdir "config.json"))
+        $null = $p.WaitForExit(7000)
+        Stop-Bg $p
+    }
+    $appdataAfter = $null
+    if (Test-Path $appdataCfg) { $appdataAfter = (Get-FileHash $appdataCfg -Algorithm SHA256).Hash }
+    Check "portable mode leaves %APPDATA% config untouched" ($appdataBefore -eq $appdataAfter)
+    $portableCfgOk = $false
+    try {
+        $pc = Get-Content (Join-Path $pdir "config.json") -Raw | ConvertFrom-Json
+        $portableCfgOk = ($pc.version -eq 1)
+    } catch { }
+    Check "portable config.json is valid" $portableCfgOk
+
+    # ---------------------------------------------------------------- updater
+    Section "Updater (local feed)"
+    $python = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $python) { $python = Get-Command python3 -ErrorAction SilentlyContinue }
+    if (-not $python) {
+        Skip "updater feed tests" "python not found for the local HTTP server"
+    } else {
+        $feed = Join-Path $tmp "feed"
+        New-Item -ItemType Directory -Path $feed | Out-Null
+        $feedExe = Join-Path $feed "micswitchlite.exe"
+        Copy-Item $exe $feedExe
+        [System.IO.File]::AppendAllText($feedExe, "`nIT-NEW-BUILD-MARKER`n", (New-Object System.Text.UTF8Encoding($false)))
+        [System.IO.File]::WriteAllText((Join-Path $feed "version.txt"), "9.9.9`n")
+        $feedHash = (Get-FileHash $feedExe -Algorithm SHA256).Hash.ToLower()
+        [System.IO.File]::WriteAllText((Join-Path $feed "micswitchlite.exe.sha256"), "$feedHash  micswitchlite.exe`n")
+        $server = Start-Process -FilePath $python.Source -ArgumentList @("-m", "http.server", "$Port", "--bind", "127.0.0.1", "--directory", $feed) -PassThru -WindowStyle Hidden
+        Start-Sleep -Milliseconds 1300
+        try {
+            $r = Run $exe @("update", "--check", "--base", "http://127.0.0.1:$Port") 8000
+            Check "update --check reports 9.9.9" ($r.Out -match 'update available: .* -> 9\.9\.9') $r.Out
+            $adir = Join-Path $tmp "updapp"
+            New-Item -ItemType Directory -Path $adir | Out-Null
+            $aexe = Join-Path $adir "micswitchlite.exe"
+            Copy-Item $exe $aexe
+            $r2 = Run $aexe @("update", "--install", "--base", "http://127.0.0.1:$Port") 20000
+            $installedHash = (Get-FileHash $aexe -Algorithm SHA256).Hash.ToLower()
+            Check "update --install swaps verified exe" ($r2.Code -eq 0 -and $installedHash -eq $feedHash) ($r2.Out + $r2.Err)
+            $r3 = Run $aexe @("--version") 8000
+            Check "installed copy runs and cleans old build" ($r3.Out -match 'micswitchlite' -and -not (Test-Path (Join-Path $adir "micswitchlite.old.exe")))
+        } finally {
+            try { $server.Kill() } catch { }
+        }
+    }
+
+    # ---------------------------------------------------------------- single instance
+    Section "Single instance"
+    if ($SkipUi -or -not $hasDesktop) {
+        Skip "single instance dialog" "no interactive desktop"
+    } else {
+        $cfgPath = Join-Path $tmp "single.json"
+        [System.IO.File]::WriteAllText($cfgPath, (@{ version = 1; start_minimized = $true } | ConvertTo-Json -Depth 4))
+        $p = StartBg $exe @("app", "--config", $cfgPath, "--max-seconds", "25") (Join-Path $tmp "single1")
+        Start-Sleep -Milliseconds 2200
+        $p2 = StartBg $exe @("app", "--config", $cfgPath) (Join-Path $tmp "single2")
+        Start-Sleep -Milliseconds 1500
+        $dlg = [It]::FindClassTitle("#32770", "MicSwitchLite")
+        Check "second instance shows already-running dialog" ($dlg -ne [IntPtr]::Zero)
+        if ($dlg -ne [IntPtr]::Zero) {
+            # MessageBox OK buttons carry control id 2; click the button itself.
+            $clicked = [It]::ClickButton($dlg, "OK")
+            $secondGone = $p2.WaitForExit(4000)
+            Check "second instance exits after dialog" ($clicked -and $secondGone)
+        }
+        Stop-Bg $p2
+        $tray = [It]::FindClass("MicSwitchLiteTray")
+        if ($tray -ne [IntPtr]::Zero) { [void][It]::PostMessageW($tray, 0x0111, [IntPtr]3, [IntPtr]::Zero) }
+        $null = $p.WaitForExit(5000)
+        Stop-Bg $p
+    }
+} finally {
+    # Restore the original microphone state no matter what happened above.
+    if ($origMuted -ne $null) {
+        try { SetMuted $origMuted } catch { }
+    }
+    Get-Process micswitchlite -ErrorAction SilentlyContinue | ForEach-Object {
+        try { $_.Kill() } catch { }
+    }
+    if (-not $KeepTemp) { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+Write-Host ""
+Write-Host ("RESULT: {0} passed, {1} failed, {2} skipped" -f $script:passed, $script:failed, $script:skipped)
+if ($script:failed -gt 0) { exit 1 }
+exit 0

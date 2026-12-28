@@ -1,0 +1,92 @@
+# Changelog
+
+All notable changes to MicSwitchLite are documented here. The project follows
+[Semantic Versioning](https://semver.org/).
+
+## [0.1.0] — 2026-12-28
+
+First complete release: a standalone ~1 MB Windows tray application, no
+installer, no runtime dependencies.
+
+### Microphone and output control
+
+- Mute / unmute / toggle one endpoint, the default device, or **all
+  microphones**; master volume read and set.
+- Optional output-device control: mute, unmute, toggle, volume up/down (1 %
+  per step while held).
+
+### Hotkeys
+
+- Global low-level keyboard and mouse hooks: modifier combinations, function
+  and media keys, mouse buttons including XButton1/2.
+- Click (toggle) and Hold (push-to-talk / push-to-mute / volume repeat) modes,
+  key suppression, `ignore_modifiers`, two gestures per slot.
+- Main hotkey slot, five advanced microphone slots and five output slots.
+- Interactive hotkey capture in the settings window (Esc cancels).
+
+### Notifications
+
+- Synthesized tones (`beep:<hz>:<ms>`) and WAV files (PCM 8/16/24/32-bit,
+  IEEE float 32/64-bit, plain or EXTENSIBLE), played via WASAPI shared mode
+  on the default or a selected output device, with volume control and default
+  output fallback.
+- Sound only on an actual microphone state change; newest request wins.
+
+### Overlay
+
+- Always-on-top layered window with per-pixel alpha, glyph rasterized in code
+  by signed-distance functions: red slash when muted, blinking green dot while
+  live.
+- Drag to move, resize from the bottom-right corner (24–300 px), double-click
+  click-through lock, opacity, visibility modes always/never/when-muted/
+  when-unmuted; saved position on a disconnected monitor is ignored.
+
+### Tray application and settings
+
+- Tray icon generated from the same glyph, state tooltip, menu: Show main
+  window / Mute-Unmute / Check for updates... / Exit app.
+- Raw-Win32 settings window with auto-apply: device pickers, mute-mode radios,
+  hotkey capture buttons, notification previews, overlay controls, output
+  control, minimize-on-close, start-minimized, run-at-login.
+- Single instance (named mutex) with an "already running" notice.
+- Microphone state synced from external changes every 500 ms.
+- GUI/console hybrid: `app` mode detaches from the console (no stray console
+  window when launched from Explorer); CLI subcommands keep stdout/stderr.
+
+### Configuration
+
+- JSON config with defaults for missing fields, validation, atomic saves and
+  automatic creation on first launch.
+- **Portable mode**: `portable.txt` next to the exe keeps `config.json` in the
+  same folder and leaves `%APPDATA%` untouched; settings window title shows
+  `(portable)`.
+
+### Updater, packaging and CI
+
+- Self-updater over WinHTTP against GitHub Releases: `version.txt`, streaming
+  SHA-256 verification, in-place exe swap (old build kept as
+  `micswitchlite.old.exe` until next start), restart that waits for the old
+  instance to exit; tray menu dialog flow and `micswitchlite update` CLI.
+- Application icon and VERSIONINFO resource embedded at build time
+  (`windres` on GNU toolchains, `rc.exe`/`embed-resource` on MSVC);
+  `micswitchlite icon --out <path>` generates the multi-size `.ico`.
+- Packaging script (`scripts/package.ps1`): `dist/` assets + portable ZIP +
+  SHA-256 files + 3 MiB size gate.
+- Metrics script (`scripts/metrics.ps1`): exe size, start time, idle memory.
+- Integration test script (`scripts/integration-tests.ps1`): 38 end-to-end
+  checks covering audio CLI, hooks, overlay, tray app, portable mode, updater
+  and single instance.
+- GitHub Actions: `ci.yml` (fmt, clippy, tests, package, metrics, artifact)
+  and `release.yml` (tag or manual *Run workflow* button → GitHub release with
+  all assets).
+- Edge handling: power resume re-applies hooks/overlay, overlay monitor
+  validation, notification output fallback.
+
+### Metrics (development machine)
+
+- Release exe: 1,030,144 bytes (~1006 KiB); portable ZIP: 350,219 bytes.
+- `list input` start: median 32.9 ms; tray app idle: 13.7 MiB working set /
+  2.4 MiB private.
+- Tests: 84 unit + 38 integration checks.
+
+[0.1.0]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.1.0
