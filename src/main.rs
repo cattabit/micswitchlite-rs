@@ -2,6 +2,7 @@ mod action;
 mod audio;
 mod hotkey;
 mod inject;
+mod overlay;
 mod sound;
 
 use std::sync::mpsc::RecvTimeoutError;
@@ -10,6 +11,7 @@ use std::time::{Duration, Instant};
 use action::{Action, ActionRunner};
 use audio::{Endpoint, Flow};
 use hotkey::{HotkeyDef, HotkeyGesture, HotkeyMode, HotkeyState};
+use overlay::{OverlayHandle, OverlayOptions, VisibilityMode as OverlayVisibility};
 use sound::{DEFAULT_MUTE_SOUND, DEFAULT_UNMUTE_SOUND, Notifier, SoundSpec};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -30,6 +32,11 @@ USAGE:
                          [--once] [--max-seconds <N>]
                          [--notify] [--notify-mute <sound>] [--notify-unmute <sound>]
                          [--notify-output <id|name>] [--notify-volume <0-100>]
+                         [--overlay] [--overlay-pos X,Y] [--overlay-size PX]
+                         [--overlay-opacity 0-100] [--overlay-locked]
+    micswitchlite overlay [--pos X,Y] [--size PX] [--opacity 0-100] [--locked]
+                          [--muted] [--visibility always|never|when-muted|when-unmuted]
+                          [--max-seconds N]
     micswitchlite inject --key <gesture> [--hold-ms <ms>]
 
     micswitchlite --version | --help
@@ -46,8 +53,11 @@ out-vol-up, out-vol-down. Hotkeys are suppressed by default (`--no-suppress`
 disables that). With `--notify` (or any --notify-* sound flag) a sound plays
 when the microphone state changes: built-in synthesized tones by default
 (mute: beep:440:90, unmute: beep:660:90); a sound is `beep:<freq_hz>[:<ms>]`
-or a path to a PCM/IEEE-float .wav file. `inject` sends synthetic input,
-useful to test `listen`.
+or a path to a PCM/IEEE-float .wav file. `overlay` shows the always-on-top
+indicator (rasterized in code: red slash = muted, blinking green dot = live,
+drag to move, drag the bottom-right corner to resize, double-click to lock /
+unlock click-through); in `listen` add `--overlay` to follow the microphone
+state. `inject` sends synthetic input, useful to test `listen`.
 "#;
 
 #[derive(Debug, PartialEq)]
@@ -74,6 +84,11 @@ enum Cmd {
         notify_unmute: String,
         notify_output: Option<String>,
         notify_volume: f32,
+        overlay: Option<OverlayCliOptions>,
+    },
+    Overlay {
+        options: OverlayCliOptions,
+        max_seconds: Option<u64>,
     },
     Inject {
         gesture: String,
@@ -90,6 +105,66 @@ struct Args {
     device: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct OverlayCliOptions {
+    position: Option<(i32, i32)>,
+    size: u32,
+    opacity: u8,
+    locked: bool,
+    muted: bool,
+    visibility: OverlayVisibility,
+}
+
+impl OverlayCliOptions {
+    fn describe(&self) -> String {
+        let pos = match self.position {
+            Some((x, y)) => format!("{x},{y}"),
+            None => "default top-right".to_string(),
+        };
+        format!(
+            "{}px at {pos}, opacity={}, locked={}, muted={}, visibility={}",
+            self.size,
+            self.opacity,
+            self.locked,
+            self.muted,
+            self.visibility.name()
+        )
+    }
+}
+
+fn parse_pos(value: &str) -> Result<(i32, i32), String> {
+    let (x, y) = value
+        .split_once(',')
+        .ok_or_else(|| format!("invalid position `{value}` (expected X,Y)"))?;
+    let x: i32 = x
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid X in `{value}`"))?;
+    let y: i32 = y
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid Y in `{value}`"))?;
+    Ok((x, y))
+}
+
+fn parse_overlay_size(value: &str) -> Result<u32, String> {
+    let v: u32 = value
+        .parse()
+        .map_err(|_| format!("invalid overlay size: {value}"))?;
+    if !(overlay::raster::MIN_SIZE..=overlay::raster::MAX_SIZE).contains(&v) {
+        return Err(format!(
+            "overlay size out of range {}-{}: {v}",
+            overlay::raster::MIN_SIZE,
+            overlay::raster::MAX_SIZE
+        ));
+    }
+    Ok(v)
+}
+
+fn pct_to_alpha(fraction: f32) -> u8 {
+    (fraction * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
 #[derive(Debug, PartialEq)]
 enum Kind {
     List,
@@ -100,6 +175,7 @@ enum Kind {
     Volume,
     Play,
     Listen,
+    Overlay,
     Inject,
     Help,
     Version,
@@ -135,6 +211,17 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     let mut notify_unmute: Option<String> = None;
     let mut notify_output: Option<String> = None;
     let mut notify_volume: f32 = 1.0;
+    let mut overlay_pos: Option<(i32, i32)> = None;
+    let mut overlay_size: Option<u32> = None;
+    let mut overlay_opacity: f32 = 1.0;
+    let mut overlay_locked = false;
+    let mut overlay_muted = false;
+    let mut overlay_visibility: Option<OverlayVisibility> = None;
+    let mut overlay_flag = false;
+    let mut overlay_listen_pos: Option<(i32, i32)> = None;
+    let mut overlay_listen_size: Option<u32> = None;
+    let mut overlay_listen_opacity: f32 = 1.0;
+    let mut overlay_listen_locked = false;
 
     let mut i = 0;
     while i < argv.len() {
@@ -220,6 +307,50 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                     .ok_or("--notify-volume requires a value 0-100")?;
                 notify_volume = parse_volume_percent(value, "--notify-volume")?;
             }
+            "--pos" => {
+                i += 1;
+                let value = argv.get(i).ok_or("--pos requires X,Y")?;
+                overlay_pos = Some(parse_pos(value)?);
+            }
+            "--size" => {
+                i += 1;
+                let value = argv.get(i).ok_or("--size requires a value")?;
+                overlay_size = Some(parse_overlay_size(value)?);
+            }
+            "--opacity" => {
+                i += 1;
+                let value = argv.get(i).ok_or("--opacity requires a value 0-100")?;
+                overlay_opacity = parse_volume_percent(value, "--opacity")?;
+            }
+            "--locked" => overlay_locked = true,
+            "--muted" => overlay_muted = true,
+            "--visibility" => {
+                i += 1;
+                let value = argv.get(i).ok_or("--visibility requires a value")?;
+                overlay_visibility = Some(
+                    OverlayVisibility::parse(value)
+                        .ok_or_else(|| format!("unknown visibility mode: {value}"))?,
+                );
+            }
+            "--overlay" => overlay_flag = true,
+            "--overlay-pos" => {
+                i += 1;
+                let value = argv.get(i).ok_or("--overlay-pos requires X,Y")?;
+                overlay_listen_pos = Some(parse_pos(value)?);
+            }
+            "--overlay-size" => {
+                i += 1;
+                let value = argv.get(i).ok_or("--overlay-size requires a value")?;
+                overlay_listen_size = Some(parse_overlay_size(value)?);
+            }
+            "--overlay-opacity" => {
+                i += 1;
+                let value = argv
+                    .get(i)
+                    .ok_or("--overlay-opacity requires a value 0-100")?;
+                overlay_listen_opacity = parse_volume_percent(value, "--overlay-opacity")?;
+            }
+            "--overlay-locked" => overlay_listen_locked = true,
             other => {
                 if let Some(value) = other.strip_prefix("--device=") {
                     device = Some(value.to_string());
@@ -234,6 +365,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                         "toggle" => kind = Some(Kind::Toggle),
                         "play" => kind = Some(Kind::Play),
                         "listen" | "daemon" => kind = Some(Kind::Listen),
+                        "overlay" => kind = Some(Kind::Overlay),
                         "inject" => kind = Some(Kind::Inject),
                         "volume" | "vol" => {
                             i += 1;
@@ -301,6 +433,22 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                 SoundSpec::parse(&notify_mute)?;
                 SoundSpec::parse(&notify_unmute)?;
             }
+            let overlay = if overlay_flag
+                || overlay_listen_pos.is_some()
+                || overlay_listen_size.is_some()
+                || overlay_listen_locked
+            {
+                Some(OverlayCliOptions {
+                    position: overlay_listen_pos,
+                    size: overlay_listen_size.unwrap_or(overlay::raster::DEFAULT_SIZE),
+                    opacity: pct_to_alpha(overlay_listen_opacity),
+                    locked: overlay_listen_locked,
+                    muted: false,
+                    visibility: OverlayVisibility::Always,
+                })
+            } else {
+                None
+            };
             Cmd::Listen {
                 gestures,
                 action,
@@ -313,8 +461,20 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                 notify_unmute,
                 notify_output,
                 notify_volume,
+                overlay,
             }
         }
+        Kind::Overlay => Cmd::Overlay {
+            options: OverlayCliOptions {
+                position: overlay_pos,
+                size: overlay_size.unwrap_or(overlay::raster::DEFAULT_SIZE),
+                opacity: pct_to_alpha(overlay_opacity),
+                locked: overlay_locked,
+                muted: overlay_muted,
+                visibility: overlay_visibility.unwrap_or(OverlayVisibility::Always),
+            },
+            max_seconds,
+        },
         Kind::Inject => {
             let gesture = inject_key.ok_or("inject requires --key <gesture>")?;
             HotkeyGesture::parse(&gesture)?;
@@ -409,6 +569,7 @@ fn run(args: Args) -> Result<(), String> {
             notify_unmute,
             notify_output,
             notify_volume,
+            overlay,
         } => run_listen(ListenOptions {
             gestures: &gestures,
             action: &action,
@@ -421,7 +582,12 @@ fn run(args: Args) -> Result<(), String> {
             notify_unmute: &notify_unmute,
             notify_output: notify_output.as_deref(),
             notify_volume,
+            overlay,
         }),
+        Cmd::Overlay {
+            options,
+            max_seconds,
+        } => run_overlay(options, max_seconds),
         Cmd::Inject { gesture, hold_ms } => {
             let gesture = HotkeyGesture::parse(&gesture)?;
             inject::send(gesture, hold_ms)?;
@@ -443,6 +609,31 @@ struct ListenOptions<'a> {
     notify_unmute: &'a str,
     notify_output: Option<&'a str>,
     notify_volume: f32,
+    overlay: Option<OverlayCliOptions>,
+}
+
+fn run_overlay(options: OverlayCliOptions, max_seconds: Option<u64>) -> Result<(), String> {
+    let overlay = OverlayHandle::spawn(OverlayOptions {
+        position: options.position,
+        size: options.size,
+        opacity: options.opacity,
+        locked: options.locked,
+        muted: options.muted,
+        visibility: options.visibility,
+    })?;
+    println!(
+        "overlay: {} (hwnd={:#x})",
+        options.describe(),
+        overlay.hwnd()
+    );
+    match max_seconds {
+        Some(seconds) => std::thread::sleep(Duration::from_secs(seconds)),
+        None => loop {
+            std::thread::sleep(Duration::from_secs(1));
+        },
+    }
+    drop(overlay);
+    Ok(())
 }
 
 fn run_listen(opts: ListenOptions<'_>) -> Result<(), String> {
@@ -504,6 +695,21 @@ fn run_listen(opts: ListenOptions<'_>) -> Result<(), String> {
     }
 
     let mut last_mic: Option<bool> = audio::state(Flow::Input, None).ok().and_then(|ep| ep.muted);
+    let overlay_handle = match &opts.overlay {
+        Some(overlay_opts) => {
+            let handle = OverlayHandle::spawn(OverlayOptions {
+                position: overlay_opts.position,
+                size: overlay_opts.size,
+                opacity: overlay_opts.opacity,
+                locked: overlay_opts.locked,
+                muted: last_mic.unwrap_or(false),
+                visibility: overlay_opts.visibility,
+            })?;
+            println!("overlay: {}", overlay_opts.describe());
+            Some(handle)
+        }
+        None => None,
+    };
     let mut runner = ActionRunner::new(action);
     let deadline = opts
         .max_seconds
@@ -540,10 +746,13 @@ fn run_listen(opts: ListenOptions<'_>) -> Result<(), String> {
             match result {
                 Ok(report) => {
                     println!("  {}", report.line);
-                    if let (Some(notifier), Some((mute_spec, unmute_spec))) =
-                        (&notifier, &notify_specs)
-                    {
-                        if let Some(muted) = report.mic_muted {
+                    if let Some(muted) = report.mic_muted {
+                        if let Some(overlay) = &overlay_handle {
+                            overlay.set_muted(muted);
+                        }
+                        if let (Some(notifier), Some((mute_spec, unmute_spec))) =
+                            (&notifier, &notify_specs)
+                        {
                             if last_mic != Some(muted) {
                                 let spec = if muted {
                                     mute_spec.clone()
@@ -553,8 +762,8 @@ fn run_listen(opts: ListenOptions<'_>) -> Result<(), String> {
                                 println!("  notification: {}", spec.label());
                                 notifier.play(spec);
                             }
-                            last_mic = Some(muted);
                         }
+                        last_mic = Some(muted);
                     }
                 }
                 Err(e) => println!("  error: {e}"),
@@ -565,6 +774,7 @@ fn run_listen(opts: ListenOptions<'_>) -> Result<(), String> {
         }
     }
     handle.stop();
+    drop(overlay_handle);
     Ok(())
 }
 
@@ -707,6 +917,7 @@ mod tests {
                 notify_unmute,
                 notify_output,
                 notify_volume,
+                overlay,
             } => {
                 assert_eq!(gestures, v(&["Ctrl+Shift+M", "Alt+M"]));
                 assert_eq!(action, "mic-ptt");
@@ -719,6 +930,7 @@ mod tests {
                 assert_eq!(notify_unmute, DEFAULT_UNMUTE_SOUND);
                 assert_eq!(notify_output, None);
                 assert_eq!(notify_volume, 1.0);
+                assert!(overlay.is_none());
             }
             other => panic!("unexpected command: {other:?}"),
         }
@@ -818,5 +1030,104 @@ mod tests {
         assert!(parse(&v(&["inject"])).is_err());
         assert!(parse(&v(&["inject", "--key", "Nope"])).is_err());
         assert!(parse(&v(&["inject", "--key", "F9", "--hold-ms", "x"])).is_err());
+    }
+
+    #[test]
+    fn overlay_parses_options() {
+        let a = parse(&v(&[
+            "overlay",
+            "--pos",
+            "100,200",
+            "--size",
+            "160",
+            "--opacity",
+            "80",
+            "--locked",
+            "--muted",
+            "--visibility",
+            "when-muted",
+            "--max-seconds",
+            "3",
+        ]))
+        .unwrap();
+        match a.cmd {
+            Cmd::Overlay {
+                options,
+                max_seconds,
+            } => {
+                assert_eq!(options.position, Some((100, 200)));
+                assert_eq!(options.size, 160);
+                assert_eq!(options.opacity, (0.8f32 * 255.0).round() as u8);
+                assert!(options.locked);
+                assert!(options.muted);
+                assert_eq!(options.visibility, OverlayVisibility::WhenMuted);
+                assert_eq!(max_seconds, Some(3));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let a = parse(&v(&["overlay"])).unwrap();
+        match a.cmd {
+            Cmd::Overlay {
+                options,
+                max_seconds,
+            } => {
+                assert_eq!(options.position, None);
+                assert_eq!(options.size, 120);
+                assert_eq!(options.opacity, 255);
+                assert!(!options.locked);
+                assert!(!options.muted);
+                assert_eq!(options.visibility, OverlayVisibility::Always);
+                assert_eq!(max_seconds, None);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn overlay_rejects_bad_options() {
+        assert!(parse(&v(&["overlay", "--pos", "abc"])).is_err());
+        assert!(parse(&v(&["overlay", "--pos", "10"])).is_err());
+        assert!(parse(&v(&["overlay", "--pos", "10,"])).is_err());
+        assert!(parse(&v(&["overlay", "--size", "10"])).is_err());
+        assert!(parse(&v(&["overlay", "--size", "1000"])).is_err());
+        assert!(parse(&v(&["overlay", "--opacity", "101"])).is_err());
+        assert!(parse(&v(&["overlay", "--visibility", "sometimes"])).is_err());
+        assert!(parse(&v(&["overlay", "--max-seconds", "x"])).is_err());
+    }
+
+    #[test]
+    fn listen_overlay_flags_build_overlay_options() {
+        let a = parse(&v(&[
+            "listen",
+            "--hotkey",
+            "F9",
+            "--overlay",
+            "--overlay-pos",
+            "10,20",
+            "--overlay-size",
+            "90",
+            "--overlay-opacity",
+            "50",
+            "--overlay-locked",
+        ]))
+        .unwrap();
+        match a.cmd {
+            Cmd::Listen { overlay, .. } => {
+                let o = overlay.expect("overlay options");
+                assert_eq!(o.position, Some((10, 20)));
+                assert_eq!(o.size, 90);
+                assert_eq!(o.opacity, (0.5f32 * 255.0).round() as u8);
+                assert!(o.locked);
+                assert!(!o.muted);
+                assert_eq!(o.visibility, OverlayVisibility::Always);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        let a = parse(&v(&["listen", "--hotkey", "F9"])).unwrap();
+        match a.cmd {
+            Cmd::Listen { overlay, .. } => assert!(overlay.is_none()),
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }

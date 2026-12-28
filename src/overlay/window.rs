@@ -1,0 +1,601 @@
+//! The overlay window: layered per-pixel-alpha topmost popup with a dedicated
+//! thread and message loop. Commands are delivered via `PostMessageW`.
+
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use windows::Win32::Foundation::{
+    COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BeginPaint,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, GetDC,
+    HDC, HGDIOBJ, PAINTSTRUCT, ReleaseDC, SelectObject,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE,
+    GWLP_USERDATA, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+    IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SM_CXSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_CAPTURECHANGED, WM_DESTROY,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCCREATE,
+    WM_NCDESTROY, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+};
+use windows::core::{PCWSTR, w};
+
+use super::raster::{self, MAX_SIZE, MIN_SIZE};
+
+const CLASS_NAME: PCWSTR = w!("MicSwitchLiteOverlay");
+const WINDOW_TITLE: PCWSTR = w!("MicSwitchLite Overlay");
+
+const TIMER_BLINK: usize = 1;
+const TIMER_PERIOD_MS: u32 = 500;
+
+const MSG_BASE: u32 = 0x8000;
+const MSG_SET_MUTED: u32 = MSG_BASE + 1;
+const MSG_SET_LOCKED: u32 = MSG_BASE + 2;
+const MSG_SET_OPACITY: u32 = MSG_BASE + 3;
+const MSG_SET_VISIBILITY: u32 = MSG_BASE + 4;
+const MSG_SET_SIZE: u32 = MSG_BASE + 5;
+const MSG_SHUTDOWN: u32 = MSG_BASE + 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum VisibilityMode {
+    Always = 0,
+    Never = 1,
+    WhenMuted = 2,
+    WhenUnmuted = 3,
+}
+
+impl VisibilityMode {
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text.to_lowercase().as_str() {
+            "always" => VisibilityMode::Always,
+            "never" => VisibilityMode::Never,
+            "when-muted" | "whenmuted" => VisibilityMode::WhenMuted,
+            "when-unmuted" | "whenunmuted" => VisibilityMode::WhenUnmuted,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            VisibilityMode::Always => "always",
+            VisibilityMode::Never => "never",
+            VisibilityMode::WhenMuted => "when-muted",
+            VisibilityMode::WhenUnmuted => "when-unmuted",
+        }
+    }
+
+    fn from_usize(value: usize) -> Self {
+        match value {
+            1 => VisibilityMode::Never,
+            2 => VisibilityMode::WhenMuted,
+            3 => VisibilityMode::WhenUnmuted,
+            _ => VisibilityMode::Always,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverlayOptions {
+    /// Top-left position in screen pixels; `None` = top-right corner.
+    pub position: Option<(i32, i32)>,
+    /// Square side in pixels (clamped to MIN_SIZE..=MAX_SIZE).
+    pub size: u32,
+    /// Constant alpha 0..=255 applied on top of per-pixel alpha.
+    pub opacity: u8,
+    pub locked: bool,
+    pub muted: bool,
+    pub visibility: VisibilityMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragKind {
+    Move,
+    Resize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Drag {
+    kind: DragKind,
+    start_cursor: POINT,
+    start_left: i32,
+    start_top: i32,
+    start_width: i32,
+}
+
+struct OverlayState {
+    hwnd: HWND,
+    size: u32,
+    opacity: u8,
+    muted: bool,
+    locked: bool,
+    blink_on: bool,
+    visibility: VisibilityMode,
+    drag: Option<Drag>,
+    locked_shared: Arc<AtomicBool>,
+}
+
+/// Handle to the overlay thread.
+pub struct OverlayHandle {
+    hwnd: isize,
+    thread: Option<JoinHandle<()>>,
+    /// Lock state shared with the window thread (double-click toggles it).
+    /// Some accessors below are used by the upcoming settings UI/tray stage.
+    #[allow(dead_code)]
+    locked: Arc<AtomicBool>,
+}
+
+#[allow(dead_code)]
+impl OverlayHandle {
+    pub fn spawn(options: OverlayOptions) -> Result<Self, String> {
+        let locked = Arc::new(AtomicBool::new(options.locked));
+        let thread_locked = Arc::clone(&locked);
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<isize, String>>();
+        let thread = thread::Builder::new()
+            .name("overlay".to_string())
+            .spawn(move || overlay_thread(options, thread_locked, ready_tx))
+            .map_err(|e| format!("failed to spawn overlay thread: {e}"))?;
+        match ready_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(hwnd)) => Ok(Self {
+                hwnd,
+                thread: Some(thread),
+                locked,
+            }),
+            Ok(Err(e)) => {
+                let _ = thread.join();
+                Err(e)
+            }
+            Err(_) => Err("overlay thread did not become ready in time".into()),
+        }
+    }
+
+    /// Raw window handle (HWND as isize).
+    pub fn hwnd(&self) -> isize {
+        self.hwnd
+    }
+
+    /// Lock state (also toggled by double-clicking the unlocked overlay).
+    pub fn is_locked(&self) -> bool {
+        self.locked.load(Ordering::SeqCst)
+    }
+
+    fn post(&self, msg: u32, wparam: usize, lparam: isize) {
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(self.hwnd as *mut c_void)),
+                msg,
+                WPARAM(wparam),
+                LPARAM(lparam),
+            );
+        }
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.post(MSG_SET_MUTED, muted as usize, 0);
+    }
+
+    pub fn set_locked(&self, locked: bool) {
+        self.post(MSG_SET_LOCKED, locked as usize, 0);
+    }
+
+    pub fn set_opacity(&self, opacity: u8) {
+        self.post(MSG_SET_OPACITY, opacity as usize, 0);
+    }
+
+    pub fn set_visibility(&self, mode: VisibilityMode) {
+        self.post(MSG_SET_VISIBILITY, mode as usize, 0);
+    }
+
+    pub fn set_size(&self, size: u32) {
+        self.post(MSG_SET_SIZE, size as usize, 0);
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            self.post(MSG_SHUTDOWN, 0, 0);
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for OverlayHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn overlay_thread(
+    options: OverlayOptions,
+    locked: Arc<AtomicBool>,
+    ready_tx: mpsc::Sender<Result<isize, String>>,
+) {
+    if let Err(e) = create_and_run(options, locked, &ready_tx) {
+        let _ = ready_tx.send(Err(e));
+    }
+}
+
+fn create_and_run(
+    options: OverlayOptions,
+    locked: Arc<AtomicBool>,
+    ready_tx: &mpsc::Sender<Result<isize, String>>,
+) -> Result<(), String> {
+    let hwnd = unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let module = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
+        let hinstance = HINSTANCE(module.0);
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinstance,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: CLASS_NAME,
+            ..Default::default()
+        };
+        // Re-registering the class fails with ERROR_CLASS_ALREADY_EXISTS (harmless).
+        RegisterClassExW(&class);
+
+        let size = options.size.clamp(MIN_SIZE, MAX_SIZE);
+        let (x, y) = options.position.unwrap_or_else(|| {
+            let screen_width = GetSystemMetrics(SM_CXSCREEN);
+            (screen_width - size as i32 - 24, 24)
+        });
+        let ex_style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        let hwnd = CreateWindowExW(
+            ex_style,
+            CLASS_NAME,
+            WINDOW_TITLE,
+            WS_POPUP,
+            x,
+            y,
+            size as i32,
+            size as i32,
+            None,
+            None,
+            Some(hinstance),
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
+
+        let state = Box::new(OverlayState {
+            hwnd,
+            size,
+            opacity: options.opacity,
+            muted: options.muted,
+            locked: false,
+            blink_on: true,
+            visibility: options.visibility,
+            drag: None,
+            locked_shared: locked,
+        });
+        let state_ptr = Box::into_raw(state);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
+        let state = &mut *state_ptr;
+
+        if options.locked {
+            set_locked(state, true);
+        }
+        let _ = SetTimer(Some(hwnd), TIMER_BLINK, TIMER_PERIOD_MS, None);
+        let _ = paint(state);
+        apply_visibility(state);
+        let _ = ready_tx.send(Ok(hwnd.0 as isize));
+        hwnd
+    };
+
+    let _ = hwnd;
+
+    let mut msg = MSG::default();
+    loop {
+        let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+        if ret.0 <= 0 {
+            break;
+        }
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    Ok(())
+}
+
+fn effective_visible(state: &OverlayState) -> bool {
+    match state.visibility {
+        VisibilityMode::Always => true,
+        VisibilityMode::Never => false,
+        VisibilityMode::WhenMuted => state.muted,
+        VisibilityMode::WhenUnmuted => !state.muted,
+    }
+}
+
+fn apply_visibility(state: &OverlayState) {
+    unsafe {
+        if effective_visible(state) {
+            let _ = ShowWindow(state.hwnd, SW_SHOWNOACTIVATE);
+        } else {
+            let _ = ShowWindow(state.hwnd, SW_HIDE);
+        }
+    }
+}
+
+fn is_visible(state: &OverlayState) -> bool {
+    unsafe { IsWindowVisible(state.hwnd).as_bool() }
+}
+
+fn set_locked(state: &mut OverlayState, locked: bool) {
+    state.locked = locked;
+    state.locked_shared.store(locked, Ordering::SeqCst);
+    unsafe {
+        let ex = GetWindowLongPtrW(state.hwnd, GWL_EXSTYLE) as u32;
+        let new_ex = if locked {
+            ex | WS_EX_TRANSPARENT.0
+        } else {
+            ex & !WS_EX_TRANSPARENT.0
+        };
+        SetWindowLongPtrW(state.hwnd, GWL_EXSTYLE, new_ex as isize);
+    }
+    if locked {
+        end_drag(state);
+    }
+    let _ = paint(state);
+}
+
+fn begin_drag(state: &mut OverlayState, x: i32, y: i32) {
+    if state.locked {
+        return;
+    }
+    let mut rect = RECT::default();
+    unsafe {
+        if GetWindowRect(state.hwnd, &mut rect).is_err() {
+            return;
+        }
+    }
+    let width = rect.right - rect.left;
+    let grip = (width / 3).max(10);
+    let kind = if x >= width - grip && y >= width - grip {
+        DragKind::Resize
+    } else {
+        DragKind::Move
+    };
+    let mut cursor = POINT::default();
+    if unsafe { GetCursorPos(&mut cursor) }.is_err() {
+        return;
+    }
+    state.drag = Some(Drag {
+        kind,
+        start_cursor: cursor,
+        start_left: rect.left,
+        start_top: rect.top,
+        start_width: width,
+    });
+    unsafe {
+        let _ = SetCapture(state.hwnd);
+    }
+}
+
+fn update_drag(state: &mut OverlayState) {
+    let Some(drag) = state.drag else {
+        return;
+    };
+    let mut cursor = POINT::default();
+    if unsafe { GetCursorPos(&mut cursor) }.is_err() {
+        return;
+    }
+    let dx = cursor.x - drag.start_cursor.x;
+    let dy = cursor.y - drag.start_cursor.y;
+    match drag.kind {
+        DragKind::Move => unsafe {
+            let _ = SetWindowPos(
+                state.hwnd,
+                None,
+                drag.start_left + dx,
+                drag.start_top + dy,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        },
+        DragKind::Resize => {
+            let candidate = drag.start_width as i64 + dx.max(dy) as i64;
+            let new_size = candidate.clamp(MIN_SIZE as i64, MAX_SIZE as i64) as u32;
+            if new_size != state.size {
+                state.size = new_size;
+                let _ = paint(state);
+            }
+        }
+    }
+}
+
+fn end_drag(state: &mut OverlayState) {
+    if state.drag.take().is_some() {
+        let _ = unsafe { ReleaseCapture() };
+    }
+}
+
+fn paint(state: &OverlayState) -> Result<(), String> {
+    let size = state.size;
+    let pixels = raster::render(size, state.muted, state.blink_on, !state.locked);
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size as i32,
+            biHeight: -(size as i32), // top-down DIB
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        bmiColors: Default::default(),
+    };
+
+    unsafe {
+        let screen_dc = GetDC(None);
+        if screen_dc.0.is_null() {
+            return Err("GetDC failed".into());
+        }
+        let mem_dc: HDC = CreateCompatibleDC(Some(screen_dc));
+        if mem_dc.0.is_null() {
+            ReleaseDC(None, screen_dc);
+            return Err("CreateCompatibleDC failed".into());
+        }
+        let result = (|| -> Result<(), String> {
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let bitmap = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+                .map_err(|e| format!("CreateDIBSection failed: {e}"))?;
+            if bits.is_null() {
+                let _ = DeleteObject(HGDIOBJ(bitmap.0));
+                return Err("CreateDIBSection returned no pixel memory".into());
+            }
+            let old = SelectObject(mem_dc, HGDIOBJ(bitmap.0));
+            std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: state.opacity,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let mut rect = RECT::default();
+            let _ = GetWindowRect(state.hwnd, &mut rect);
+            let dst = POINT {
+                x: rect.left,
+                y: rect.top,
+            };
+            let sz = SIZE {
+                cx: size as i32,
+                cy: size as i32,
+            };
+            let src = POINT { x: 0, y: 0 };
+            let res = UpdateLayeredWindow(
+                state.hwnd,
+                Some(screen_dc),
+                Some(&dst),
+                Some(&sz),
+                Some(mem_dc),
+                Some(&src),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            )
+            .map_err(|e| format!("UpdateLayeredWindow failed: {e}"));
+            let _ = SelectObject(mem_dc, old);
+            let _ = DeleteObject(HGDIOBJ(bitmap.0));
+            res
+        })();
+        let _ = DeleteDC(mem_dc);
+        ReleaseDC(None, screen_dc);
+        result
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_NCCREATE {
+        return LRESULT(1);
+    }
+    if msg == WM_NCDESTROY {
+        unsafe {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut OverlayState;
+            if !ptr.is_null() {
+                let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                drop(Box::from_raw(ptr));
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+    }
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut OverlayState;
+    if ptr.is_null() {
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+    let state = unsafe { &mut *ptr };
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_TIMER => {
+            if wparam.0 == TIMER_BLINK {
+                state.blink_on = !state.blink_on;
+                if !state.muted && is_visible(state) {
+                    let _ = paint(state);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            unsafe {
+                let _ = BeginPaint(hwnd, &mut ps);
+                let _ = EndPaint(hwnd, &ps);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+            begin_drag(state, x, y);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            update_drag(state);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            end_drag(state);
+            LRESULT(0)
+        }
+        WM_LBUTTONDBLCLK => {
+            set_locked(state, !state.locked);
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            state.drag = None;
+            LRESULT(0)
+        }
+        MSG_SET_MUTED => {
+            state.muted = wparam.0 != 0;
+            apply_visibility(state);
+            let _ = paint(state);
+            LRESULT(0)
+        }
+        MSG_SET_LOCKED => {
+            set_locked(state, wparam.0 != 0);
+            LRESULT(0)
+        }
+        MSG_SET_OPACITY => {
+            state.opacity = wparam.0 as u8;
+            let _ = paint(state);
+            LRESULT(0)
+        }
+        MSG_SET_VISIBILITY => {
+            state.visibility = VisibilityMode::from_usize(wparam.0);
+            apply_visibility(state);
+            LRESULT(0)
+        }
+        MSG_SET_SIZE => {
+            state.size = (wparam.0 as u32).clamp(MIN_SIZE, MAX_SIZE);
+            let _ = paint(state);
+            LRESULT(0)
+        }
+        MSG_SHUTDOWN => {
+            let _ = unsafe { DestroyWindow(hwnd) };
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_BLINK);
+                PostQuitMessage(0);
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}

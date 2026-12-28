@@ -4,7 +4,7 @@ Lightweight Windows microphone mute/unmute utility. Independent reimplementation
 inspired by [iXab3r/MicSwitch](https://github.com/iXab3r/MicSwitch) (no code or
 assets taken from it).
 
-**Status:** stages 1–3 done — Core Audio CLI, global hotkeys over low-level hooks, and WAV notification sounds (still a CLI prototype, no tray/UI yet). Release binary ~0.4 MB.
+**Status:** stages 1–4 done — Core Audio CLI, global hotkeys, WAV notification sounds and the always-on-top overlay (still a CLI prototype, no tray/settings UI yet). Release binary ~0.42 MB.
 
 ## Current capabilities
 
@@ -24,6 +24,14 @@ assets taken from it).
   (PCM 8/16/24/32-bit and IEEE float 32/64-bit, plain or extensible) played
   via WASAPI shared mode to the default or a selected render endpoint, with
   per-playback volume (sample scaling). No MP3, no audio assets shipped.
+- Always-on-top overlay (`overlay`, or `listen --overlay`): layered
+  per-pixel-alpha window (WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW |
+  WS_EX_NOACTIVATE), no GUI framework and no image assets — the glyph is
+  rasterized in code by signed-distance functions (mic glyph, red slash when
+  muted, blinking green dot while live, faint resize-grip arc). Drag to move,
+  drag the bottom-right quadrant to resize (24–300 px, square), double-click
+  toggles click-through lock (WS_EX_TRANSPARENT); opacity via constant alpha;
+  visibility modes always / never / when-muted / when-unmuted.
 - Pure Win32 via the `windows` crate: COM is initialized per call (STA), only
   system DLLs are imported (no runtime dependencies).
 
@@ -46,8 +54,18 @@ micswitchlite listen --hotkey "Ctrl+Shift+M" [--hotkey "Alt+M"]
                      [--max-seconds N]
                      [--notify] [--notify-mute <sound>] [--notify-unmute <sound>]
                      [--notify-output <id|name>] [--notify-volume <0-100>]
+                     [--overlay] [--overlay-pos X,Y] [--overlay-size PX]
+                     [--overlay-opacity 0-100] [--overlay-locked]
+micswitchlite overlay [--pos X,Y] [--size PX] [--opacity 0-100] [--locked]
+                      [--muted] [--visibility always|never|when-muted|when-unmuted]
+                      [--max-seconds N]
 micswitchlite inject --key "Ctrl+Shift+M" [--hold-ms 100]
 ```
+
+`overlay` shows the always-on-top indicator; without `--pos` it appears in the
+top-right corner of the primary screen. In `listen`, `--overlay` makes the
+indicator follow the microphone state. Double-click toggles click-through
+lock (unlock it again via the upcoming settings window/CLI).
 
 `<sound>` is `beep:<freq_hz>[:<ms>]` (built-in synthesized tone) or a path to a
 PCM/IEEE-float `.wav` file. With `--notify` (or any `--notify-*` sound flag) a
@@ -84,8 +102,8 @@ Release profile is tuned for size (`opt-level = "z"`, LTO, strip, panic=abort).
 
 ## Planned (see SPEC.md)
 
-Tray icon, always-on-top overlay (no GIF), settings window in raw Win32,
-config JSON, autostart, "all microphones" mode; later: GitHub Releases updater
+Tray icon, settings window in raw Win32, config JSON, autostart, "all
+microphones" mode, overlay "output volume" HUD; later: GitHub Releases updater
 and SignPath Foundation signing.
 
 ## License

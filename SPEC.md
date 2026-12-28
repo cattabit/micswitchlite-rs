@@ -35,7 +35,7 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 - [x] Global hotkeys: toggle / push-to-talk / push-to-mute, suppress key, ignore modifiers, XButtons (engine + hooks done; CLI `listen`/`inject`)
 - [x] Separate hotkeys per action (toggle, mute, unmute, PTT, PTM, output actions) at engine level; "advanced hotkeys" toggle and list UI pending
 - [x] WAV notifications on mute/unmute, built-in tones, custom file, volume, output device selector (core done: synth/WAV/WASAPI/Notifier + CLI `play` and `--notify*`; the "play" button and settings UI come with the window)
-- [ ] Overlay window: icon by state, blinking live indicator, opacity, move/resize, lock (click-through), visibility modes, custom icons, reset position
+- [x] Overlay window: icon by state, blinking live indicator, opacity, move/resize, lock (click-through), visibility modes (own SDF-rasterized glyph, no GIF; custom icon files / reset position pending the settings stage)
 - [ ] Output volume HUD in overlay for 2 s after change
 - [ ] Tray icon by state, context menu, minimize on close, start minimized
 - [ ] Settings window: device pickers (with offline warning), sliders, radios, hotkey editors, icon pickers
