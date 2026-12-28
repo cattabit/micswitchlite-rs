@@ -88,11 +88,14 @@ installer, no runtime dependencies.
 - Edge handling: power resume re-applies hooks/overlay, overlay monitor
   validation, notification output fallback.
 
-### Metrics (development machine)
+- Metrics (development machine)
 
-- Release exe: 1,030,144 bytes (~1006 KiB); portable ZIP: 350,219 bytes.
+- Release exe: 1,030,144 bytes (~1006 KiB) with the GNU toolchain; the CI
+  (MSVC) build is 915,968 bytes (~895 KiB); portable ZIP: ~350 KB.
 - `list input` start: median 32.9 ms; tray app idle: 13.7 MiB working set /
   2.4 MiB private.
 - Tests: 84 unit + 42 integration checks.
+
+Published: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.1.0
 
 [0.1.0]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.1.0
