@@ -4,11 +4,13 @@ mod audio;
 mod autostart;
 mod config;
 mod hotkey;
+mod icon;
 mod inject;
 mod overlay;
 mod settings;
 mod sound;
 mod tray;
+mod update;
 
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -44,6 +46,10 @@ USAGE:
                           [--max-seconds N]
     micswitchlite inject --key <gesture> [--hold-ms <ms>]
     micswitchlite capture [--max-seconds <N>]
+    micswitchlite icon --out <path> [--muted]
+
+    micswitchlite update [--check] [--install] [--force] [--restart]
+                         [--base <url>] [--timeout <seconds>]
 
     micswitchlite [app] [--config <path>] [--show] [--max-seconds <N>]
 
@@ -71,6 +77,14 @@ waits for the next key/mouse gesture and prints it. Running without arguments
 hotkeys, overlay and notification sounds configured from
 `%APPDATA%\MicSwitchLite\config.json` (`--config <path>` overrides the file,
 `--show` opens the settings window, `--max-seconds N` auto-exits).
+
+`update` checks `version.txt` at the update feed (GitHub Releases
+`latest/download` by default, `--base <url>` or `MICSWITCHLITE_UPDATE_BASE`
+override it) and compares it with this build; `--install` downloads
+micswitchlite.exe, verifies its SHA-256 (micswitchlite.exe.sha256), swaps the
+running exe in place and keeps the previous build as micswitchlite.old.exe
+(deleted on next start); `--force` reinstalls the same version, `--restart`
+relaunches the app after installing.
 "#;
 
 #[derive(Debug, PartialEq)]
@@ -109,6 +123,17 @@ enum Cmd {
     },
     Capture {
         timeout_seconds: u64,
+    },
+    Update {
+        install: bool,
+        base: Option<String>,
+        force: bool,
+        restart: bool,
+        timeout_seconds: u64,
+    },
+    Icon {
+        out: String,
+        muted: bool,
     },
     Help,
     Version,
@@ -194,6 +219,8 @@ enum Kind {
     Overlay,
     Inject,
     Capture,
+    Update,
+    Icon,
     Help,
     Version,
 }
@@ -239,6 +266,12 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     let mut overlay_listen_size: Option<u32> = None;
     let mut overlay_listen_opacity: f32 = 1.0;
     let mut overlay_listen_locked = false;
+    let mut update_install = false;
+    let mut update_force = false;
+    let mut update_restart = false;
+    let mut update_base: Option<String> = None;
+    let mut update_timeout: u64 = 30;
+    let mut icon_out: Option<String> = None;
 
     let mut i = 0;
     while i < argv.len() {
@@ -368,6 +401,29 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                 overlay_listen_opacity = parse_volume_percent(value, "--overlay-opacity")?;
             }
             "--overlay-locked" => overlay_listen_locked = true,
+            "--check" => {}
+            "--install" => update_install = true,
+            "--force" => update_force = true,
+            "--restart" => update_restart = true,
+            "--out" => {
+                i += 1;
+                let value = argv.get(i).ok_or("--out requires a path")?;
+                icon_out = Some(value.clone());
+            }
+            "--base" => {
+                i += 1;
+                let value = argv.get(i).ok_or("--base requires a URL")?;
+                update_base = Some(value.clone());
+            }
+            "--timeout" => {
+                i += 1;
+                let value = argv.get(i).ok_or("--timeout requires seconds")?;
+                update_timeout = value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|v| *v > 0)
+                    .ok_or_else(|| format!("invalid --timeout: {value}"))?;
+            }
             other => {
                 if let Some(value) = other.strip_prefix("--device=") {
                     device = Some(value.to_string());
@@ -385,6 +441,8 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                         "overlay" => kind = Some(Kind::Overlay),
                         "inject" => kind = Some(Kind::Inject),
                         "capture" => kind = Some(Kind::Capture),
+                        "update" | "updater" => kind = Some(Kind::Update),
+                        "icon" => kind = Some(Kind::Icon),
                         "volume" | "vol" => {
                             i += 1;
                             let raw = argv.get(i).ok_or("volume requires a value 0-100")?;
@@ -500,6 +558,17 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         }
         Kind::Capture => Cmd::Capture {
             timeout_seconds: max_seconds.unwrap_or(5),
+        },
+        Kind::Update => Cmd::Update {
+            install: update_install,
+            base: update_base,
+            force: update_force,
+            restart: update_restart,
+            timeout_seconds: update_timeout,
+        },
+        Kind::Icon => Cmd::Icon {
+            out: icon_out.ok_or("icon requires --out <path>")?,
+            muted: overlay_muted,
         },
     };
     if positionals.len() != expected_positionals {
@@ -626,6 +695,53 @@ fn run(args: Args) -> Result<(), String> {
                 Ok(None) => println!("capture: cancelled/timeout"),
                 Err(e) => return Err(e),
             }
+            Ok(())
+        }
+        Cmd::Update {
+            install,
+            base,
+            force,
+            restart,
+            timeout_seconds,
+        } => {
+            let base = update::base_url(base.as_deref());
+            let timeout_ms = (timeout_seconds.min(600) as i32) * 1000;
+            if install {
+                let report = update::install(&base, timeout_ms, force)?;
+                if report.installed {
+                    println!(
+                        "installed {} ({} bytes) to {}",
+                        report.version,
+                        report.size,
+                        report.exe.display()
+                    );
+                    println!("previous build moved to {}", report.old_exe.display());
+                    if restart {
+                        update::restart_self()?;
+                        println!("restarted");
+                    }
+                } else {
+                    println!(
+                        "no update available (current {}, up to date)",
+                        report.version
+                    );
+                }
+            } else {
+                let status = update::check(&base, timeout_ms)?;
+                if status.newer {
+                    println!(
+                        "update available: {} -> {} (base {base})",
+                        status.current, status.latest
+                    );
+                } else {
+                    println!("up to date: {} (latest {})", status.current, status.latest);
+                }
+            }
+            Ok(())
+        }
+        Cmd::Icon { out, muted } => {
+            let size = icon::write_ico(&out, muted)?;
+            println!("wrote {out} ({size} bytes, sizes {:?})", icon::ICON_SIZES);
             Ok(())
         }
     }
@@ -813,6 +929,7 @@ fn run_listen(opts: ListenOptions<'_>) -> Result<(), String> {
 }
 
 fn main() {
+    update::cleanup_old_exe();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.is_empty() || argv[0] == "app" {
         let mut options = app::AppOptions::default();

@@ -1,0 +1,60 @@
+name: Release
+
+# Manual button in the Actions tab: "Run workflow" (optionally with a tag) or
+# pushing a v* tag. Builds the release, packages dist/ and creates/updates the
+# GitHub release with the assets the in-app updater reads:
+#   version.txt, micswitchlite.exe.sha256, micswitchlite.exe
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0). Empty = v<Cargo version>."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Package (release build, assets, size gate)
+        run: pwsh -NoProfile -File scripts/package.ps1
+
+      - name: Resolve tag, verify version, build notes
+        id: meta
+        shell: pwsh
+        run: |
+          $version = (Get-Content dist/version.txt -Raw).Trim()
+          $tag = "${{ github.event.inputs.tag }}"
+          if (-not $tag -and "${{ github.ref_type }}" -eq "tag") { $tag = "${{ github.ref_name }}" }
+          if (-not $tag) { $tag = "v$version" }
+          if ($tag -notmatch '^v') { $tag = "v$tag" }
+          if ($tag -ne "v$version") {
+            throw "Tag $tag does not match Cargo.toml version $version (bump the version first)."
+          }
+          $hash = (Get-Content dist/micswitchlite.exe.sha256 -Raw).Trim()
+          $notes = "Automated release $tag (version $version). SHA-256: $hash"
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "notes=$notes" >> $env:GITHUB_OUTPUT
+          Write-Output "tag=$tag"
+
+      - name: Create or update GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag dist/micswitchlite.exe dist/micswitchlite.exe.sha256 dist/version.txt --clobber
+          } else {
+            gh release create $tag dist/micswitchlite.exe dist/micswitchlite.exe.sha256 dist/version.txt --title "MicSwitchLite $tag" --notes "${{ steps.meta.outputs.notes }}"
+          }

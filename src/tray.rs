@@ -27,6 +27,7 @@ pub const TRAY_ICON_ID: u32 = 1;
 pub const CMD_SHOW: u32 = 1;
 pub const CMD_TOGGLE_MUTE: u32 = 2;
 pub const CMD_EXIT: u32 = 3;
+pub const CMD_CHECK_UPDATE: u32 = 4;
 
 /// Builds an HICON from the rasterized overlay glyph (32-bit color bitmap with
 /// alpha + empty monochrome mask).
@@ -163,6 +164,12 @@ pub fn show_tray_menu(hwnd: HWND, muted: bool) {
             w!("Mute microphone")
         };
         let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_MUTE as usize, toggle_label);
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_CHECK_UPDATE as usize,
+            w!("Check for updates..."),
+        );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT as usize, w!("Exit app"));
         let mut pt = POINT::default();

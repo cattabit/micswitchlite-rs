@@ -20,9 +20,9 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 | Config | Own JSON in `%APPDATA%\MicSwitchLite\config.json`; no import of old MicSwitch config |
 | Autostart | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
 | Single instance | Named mutex |
-| Updater | Last stage: own WinHTTP updater against GitHub Releases (`latest/download/version.txt`, `latest/download/<exe>`, sha256 check, rename-on-exit swap) |
+| Updater | Own WinHTTP updater against GitHub Releases (`latest/download/version.txt`, `latest/download/micswitchlite.exe.sha256`, `latest/download/micswitchlite.exe`; streaming SHA-256; running exe renamed to `micswitchlite.old.exe`, swapped in place, deleted next start; default feed `https://github.com/cattabit/micswitchlite-rs/releases/latest/download`, overridable via `--base`/`MICSWITCHLITE_UPDATE_BASE`) |
 | Signing | None for v1; free path only — SignPath Foundation after public release; own SHA-256 in releases until then |
-| CI | MVP: local build/test on dev machine. Final: GitHub Actions (public repo) + one Windows VM for audio/hook integration tests |
+| CI | GitHub Actions workflows in repo (`ci.yml` on push/PR: fmt, clippy, tests, package + size gate, smoke metrics; `release.yml`: v* tag or manual button -> GitHub Release assets). Optional Windows VM for audio/hook integration tests still TODO |
 | Repo name | `micswitchlite-rs` (Forgejo origin; GitHub mirror/public later) |
 | License | MIT (own code). No code, icons, sounds or docs copied from upstream; upstream is archived, unlicensed (all rights reserved), .NET 6 EOL |
 
@@ -37,12 +37,14 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 - [x] WAV notifications on mute/unmute, built-in tones, custom file, volume, output device selector (core done: synth/WAV/WASAPI/Notifier + CLI `play` and `--notify*`; the "play" button and settings UI come with the window)
 - [x] Overlay window: icon by state, blinking live indicator, opacity, move/resize, lock (click-through), visibility modes (own SDF-rasterized glyph, no GIF; custom icon files / reset position pending the settings stage)
 - [ ] Output volume HUD in overlay for 2 s after change
+- [x] Self-updater: own WinHTTP client against GitHub Releases (`version.txt`, `micswitchlite.exe.sha256`, `micswitchlite.exe`), version compare, streaming SHA-256, in-place rename swap, tray menu check/install/restart
+- [x] Packaging + CI/release pipeline: icon + VERSIONINFO resources, `scripts/package.ps1` (size gate), `scripts/metrics.ps1`, GitHub Actions `ci.yml` + manual `release.yml`
 - [x] Tray icon by state, context menu (Show / Mute-Unmute / Exit), minimize on close, start minimized
 - [x] Settings window: device pickers, sliders, radios, hotkey capture buttons + clear, notification preview, auto-apply (own icon pickers/custom icon files not implemented)
 - [x] Config persistence + defaults + validation (JSON, atomic write, serde defaults, validate())
 - [x] Autostart toggle, single instance
 - [ ] Logging to file
-- [ ] Size gate <= 3 MB, smoke metrics (start/RSS)
+- [x] Size gate <= 3 MB, smoke metrics (start/RSS) — release exe 1,028,608 B (~1004 KiB), `list input` median ~37.5 ms, tray idle ~13.7 MiB WS / 2.4 MiB private
 
 ## Work plan (phases)
 
@@ -54,7 +56,7 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 | 3 | WAV notifications (own tones) + WASAPI playback to selected endpoint | 6–10 h |
 | 4 | Overlay window (layered, drag/resize/lock, visibility modes, blink, custom icons) | 8–14 h |
 | 5 | Main settings window (raw Win32), tray, config JSON, autostart, single instance, "all microphones" | done |
-| 6 | Updater (GitHub Releases via WinHTTP), packaging, CI/release pipeline, size metrics | 4–8 h |
+| 6 | Updater (GitHub Releases via WinHTTP), packaging, CI/release pipeline, size metrics | done |
 | 7 | Integration tests on VM (SendInput/LL hook, VB-Cable), edge cases (sleep/resume, DPI, multi-monitor), polish | 6–10 h |
 
 ## Known constraints / pitfalls

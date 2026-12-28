@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.85"
 license = "MIT"
 description = "Lightweight microphone mute/unmute utility for Windows"
-repository = "https://git.h2nas.duckdns.org/hermes4/micswitchlite-rs"
+repository = "https://github.com/cattabit/micswitchlite-rs"
 
 [[bin]]
 name = "micswitchlite"
@@ -31,10 +31,15 @@ windows = { version = "0.101", features = [
     "Win32_System_Threading",
     "Win32_System_Registry",
     "Win32_Security",
+    "Win32_Networking_WinHttp",
+    "Win32_Storage_FileSystem",
     "Win32_Graphics_Gdi",
     "Win32_UI_HiDpi",
     "Win32_System_LibraryLoader",
 ] }
+
+[build-dependencies]
+embed-resource = "3"
 
 [profile.release]
 opt-level = "z"

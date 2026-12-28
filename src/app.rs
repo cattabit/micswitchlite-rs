@@ -11,19 +11,21 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{
+    CreateMutexW, OpenProcess, PROCESS_ACCESS_RIGHTS, WaitForSingleObject,
+};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HICON,
-    IDC_ARROW, LoadCursorW, MB_ICONWARNING, MB_OK, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SetForegroundWindow, TranslateMessage, WM_COMMAND, WM_CONTEXTMENU,
-    WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_RBUTTONUP, WNDCLASSEXW,
-    WS_OVERLAPPEDWINDOW,
+    IDC_ARROW, IDYES, LoadCursorW, MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_OK,
+    MB_YESNO, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SetForegroundWindow, TranslateMessage, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_RBUTTONUP, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -34,11 +36,13 @@ use crate::hotkey::{self, HotkeyDef, HotkeyEvent, HotkeyHandle, HotkeyMode, Hotk
 use crate::overlay::{OverlayHandle, OverlayOptions};
 use crate::settings::{self, MSG_SETTINGS_DESTROYED, MSG_SETTINGS_STATE, SettingsContext};
 use crate::sound::{Notifier, SoundSpec};
-use crate::tray::{self, CMD_EXIT, CMD_SHOW, CMD_TOGGLE_MUTE, TrayIcon};
+use crate::tray::{self, CMD_CHECK_UPDATE, CMD_EXIT, CMD_SHOW, CMD_TOGGLE_MUTE, TrayIcon};
+use crate::update;
 
 const WM_APP_TRAY: u32 = 0x8000 + 20;
 const WM_APP_MIC_STATE: u32 = 0x8000 + 21;
 const WM_APP_STOP: u32 = 0x8000 + 22;
+const WM_APP_UPDATE_DONE: u32 = 0x8000 + 23;
 
 /// Options for `app` (also the default no-argument mode).
 #[derive(Debug, Clone, Default)]
@@ -46,6 +50,130 @@ pub struct AppOptions {
     pub config_path: Option<PathBuf>,
     pub show_settings: bool,
     pub max_seconds: Option<u64>,
+}
+
+/// Result delivered from the updater worker thread to the UI thread.
+enum UpdateOutcome {
+    Checked(update::UpdateStatus),
+    Installed(update::InstallReport),
+    Error(String),
+}
+
+fn wide_text(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn show_message(
+    hwnd: HWND,
+    text: &str,
+    style: windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_STYLE,
+) -> i32 {
+    let text_w = wide_text(text);
+    unsafe {
+        MessageBoxW(
+            Some(hwnd),
+            PCWSTR(text_w.as_ptr()),
+            w!("MicSwitchLite"),
+            style,
+        )
+        .0
+    }
+}
+
+fn post_update_outcome(hwnd: HWND, outcome: UpdateOutcome) {
+    let ptr = Box::into_raw(Box::new(outcome));
+    unsafe {
+        if PostMessageW(
+            Some(hwnd),
+            WM_APP_UPDATE_DONE,
+            WPARAM(0),
+            LPARAM(ptr as isize),
+        )
+        .is_err()
+        {
+            // Window gone: reclaim the box.
+            drop(Box::from_raw(ptr));
+        }
+    }
+}
+
+fn spawn_update_check(hwnd: HWND) {
+    let hwnd_isize = hwnd.0 as isize;
+    let spawned = thread::Builder::new()
+        .name("update-check".to_string())
+        .spawn(move || {
+            let base = update::base_url(None);
+            let outcome = match update::check(&base, 30_000) {
+                Ok(status) => UpdateOutcome::Checked(status),
+                Err(error) => UpdateOutcome::Error(error),
+            };
+            post_update_outcome(HWND(hwnd_isize as *mut c_void), outcome);
+        });
+    if let Err(error) = spawned {
+        show_message(
+            hwnd,
+            &format!("Cannot start update check: {error}"),
+            MB_OK | MB_ICONWARNING,
+        );
+    }
+}
+
+fn spawn_update_install(hwnd: HWND) {
+    let hwnd_isize = hwnd.0 as isize;
+    let spawned = thread::Builder::new()
+        .name("update-install".to_string())
+        .spawn(move || {
+            let base = update::base_url(None);
+            let outcome = match update::install(&base, 30_000, true) {
+                Ok(report) => UpdateOutcome::Installed(report),
+                Err(error) => UpdateOutcome::Error(error),
+            };
+            post_update_outcome(HWND(hwnd_isize as *mut c_void), outcome);
+        });
+    if let Err(error) = spawned {
+        show_message(
+            hwnd,
+            &format!("Cannot start update: {error}"),
+            MB_OK | MB_ICONWARNING,
+        );
+    }
+}
+
+fn finish_update_ui(hwnd: HWND, outcome: UpdateOutcome) {
+    match outcome {
+        UpdateOutcome::Checked(status) => {
+            if status.newer {
+                let text = format!(
+                    "Version {} is available (current {}).\n\nInstall it now and restart?",
+                    status.latest, status.current
+                );
+                if show_message(hwnd, &text, MB_YESNO | MB_ICONQUESTION) == IDYES.0 {
+                    spawn_update_install(hwnd);
+                }
+            } else {
+                let text = format!("You are up to date (version {}).", status.current);
+                show_message(hwnd, &text, MB_OK | MB_ICONINFORMATION);
+            }
+        }
+        UpdateOutcome::Installed(report) => {
+            if let Err(error) = update::restart_self() {
+                let text = format!(
+                    "Version {} was installed, but the app could not restart: {error}",
+                    report.version
+                );
+                show_message(hwnd, &text, MB_OK | MB_ICONWARNING);
+                return;
+            }
+            request_exit(hwnd);
+        }
+        UpdateOutcome::Error(error) => {
+            show_message(
+                hwnd,
+                &format!("Update failed: {error}"),
+                MB_OK | MB_ICONWARNING,
+            );
+        }
+    }
 }
 
 enum RtMsg {
@@ -134,8 +262,17 @@ unsafe extern "system" fn tray_proc(
             match id {
                 CMD_SHOW => show_settings_window(),
                 CMD_TOGGLE_MUTE => send_rt(RtMsg::ToggleMute),
+                CMD_CHECK_UPDATE => spawn_update_check(hwnd),
                 CMD_EXIT => request_exit(hwnd),
                 _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_APP_UPDATE_DONE => {
+            let ptr = lparam.0 as *mut UpdateOutcome;
+            if !ptr.is_null() {
+                let outcome = unsafe { *Box::from_raw(ptr) };
+                finish_update_ui(hwnd, outcome);
             }
             LRESULT(0)
         }
@@ -681,6 +818,20 @@ fn create_tray_window() -> Result<HWND, String> {
 
 /// Runs the tray application (blocks until exit).
 pub fn run(options: AppOptions) -> Result<(), String> {
+    // When relaunched right after an in-place update, wait for the old
+    // process to exit (it holds the single-instance mutex and the exe image).
+    if let Ok(pid_text) = std::env::var("MICSWITCHLITE_WAIT_PARENT") {
+        if let Ok(pid) = pid_text.parse::<u32>() {
+            unsafe {
+                // PROCESS_SYNCHRONIZE = 0x0010_0000
+                if let Ok(handle) = OpenProcess(PROCESS_ACCESS_RIGHTS(0x0010_0000), false, pid) {
+                    let _ = WaitForSingleObject(handle, 10_000);
+                    let _ = CloseHandle(handle);
+                }
+            }
+        }
+    }
+    update::cleanup_old_exe();
     // Single instance.
     unsafe {
         let mutex = CreateMutexW(None, true, w!("Local\\MicSwitchLite"))
