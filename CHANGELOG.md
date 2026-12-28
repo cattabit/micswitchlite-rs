@@ -45,6 +45,12 @@ installer, no runtime dependencies.
 
 - Tray icon generated from the same glyph, state tooltip, menu: Show main
   window / Mute-Unmute / Check for updates... / Exit app.
+- Window title bar and taskbar show the embedded application icon (one class
+  icon for both slots, so the artwork is identical); captions are stored
+  properly (`MicSwitchLite` / `MicSwitchLite (portable)`).
+- Assigning a hotkey to an advanced slot in the settings window turns
+  "Enable advanced hotkeys" on automatically, so the captured combination
+  starts working immediately.
 - Raw-Win32 settings window with auto-apply: device pickers, mute-mode radios,
   hotkey capture buttons, notification previews, overlay controls, output
   control, minimize-on-close, start-minimized, run-at-login.
@@ -87,6 +93,6 @@ installer, no runtime dependencies.
 - Release exe: 1,030,144 bytes (~1006 KiB); portable ZIP: 350,219 bytes.
 - `list input` start: median 32.9 ms; tray app idle: 13.7 MiB working set /
   2.4 MiB private.
-- Tests: 84 unit + 38 integration checks.
+- Tests: 84 unit + 42 integration checks.
 
 [0.1.0]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.1.0

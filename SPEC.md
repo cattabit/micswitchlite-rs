@@ -26,7 +26,7 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 | Single instance | Named mutex |
 | Updater | Own WinHTTP updater against GitHub Releases (`latest/download/version.txt`, `latest/download/micswitchlite.exe.sha256`, `latest/download/micswitchlite.exe`; streaming SHA-256; running exe renamed to `micswitchlite.old.exe`, swapped in place, deleted next start; default feed `https://github.com/cattabit/micswitchlite-rs/releases/latest/download`, overridable via `--base`/`MICSWITCHLITE_UPDATE_BASE`) |
 | Signing | None for v1; free path only — SignPath Foundation after public release; own SHA-256 in releases until then |
-| CI | GitHub Actions workflows in repo (`ci.yml` on push/PR: fmt, clippy, tests, package + size gate, smoke metrics; `release.yml`: v* tag or manual button -> GitHub Release assets incl. portable ZIP). Local integration script `scripts/integration-tests.ps1` (38 checks) runs on a real desktop; a clean Windows VM pass is still TODO |
+| CI | GitHub Actions workflows in repo (`ci.yml` on push/PR: fmt, clippy, tests, package + size gate, smoke metrics; `release.yml`: v* tag or manual button -> GitHub Release assets incl. portable ZIP). Local integration script `scripts/integration-tests.ps1` (42 checks) runs on a real desktop; a clean Windows VM pass is still TODO |
 | Repo name | `micswitchlite-rs` (Forgejo origin; GitHub mirror/public later) |
 | License | MIT (own code). No code, icons, sounds or docs copied from upstream; upstream is archived, unlicensed (all rights reserved), .NET 6 EOL |
 
@@ -50,7 +50,7 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 - [ ] Logging to file
 - [x] Size gate <= 3 MB, smoke metrics (start/RSS) — release exe 1,030,144 B (~1006 KiB), `list input` median ~32.9 ms, tray idle ~13.7 MiB WS / 2.4 MiB private
 - [x] Portable edition: `portable.txt` marker -> `config.json` next to the exe, `%APPDATA%` untouched, portable ZIP in release assets
-- [x] Integration tests: `scripts/integration-tests.ps1` — 38 end-to-end checks (audio CLI, hooks via listen/inject, overlay geometry/pixel, tray app incl. hotkeys/sync/menu/exit, portable mode, local updater feed, single instance); skips sections whose prerequisites are missing
+- [x] Integration tests: `scripts/integration-tests.ps1` — 42 end-to-end checks (audio CLI, hooks via listen/inject, overlay geometry/pixel, tray app incl. hotkeys/sync/menu/exit, portable mode, local updater feed, single instance); skips sections whose prerequisites are missing
 - [x] Edge cases: sleep/resume re-applies runtime (hooks rebuilt, overlay raised, state re-read); saved overlay position ignored if its monitor is gone; notification output falls back to the default device when unplugged; console detached in app mode (no stray console window)
 
 ## Work plan (phases)

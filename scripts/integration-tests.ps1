@@ -192,18 +192,27 @@ try {
         SetMuted $false
 
         $log = Join-Path $tmp "listen_ptm"
-        $p = StartBg $exe @("listen", "--hotkey", "Ctrl+Alt+Shift+F10", "--action", "mic-ptm", "--max-seconds", "7") $log
-        Start-Sleep -Milliseconds 1500
-        $inj = StartBg $exe @("inject", "--key", "Ctrl+Alt+Shift+F10", "--hold-ms", "900") (Join-Path $tmp "inj_ptm")
-        Start-Sleep -Milliseconds 500
-        $mid = (GetState).Muted
-        $null = $inj.WaitForExit(4000)
-        Start-Sleep -Milliseconds 700
-        $after = (GetState).Muted
+        $p = StartBg $exe @("listen", "--hotkey", "Ctrl+Alt+Shift+F10", "--action", "mic-ptm", "--max-seconds", "9") $log
+        Start-Sleep -Milliseconds 2000
+        $inj = StartBg $exe @("inject", "--key", "Ctrl+Alt+Shift+F10", "--hold-ms", "1200") (Join-Path $tmp "inj_ptm")
+        $sawMuted = $false
+        $deadline = (Get-Date).AddMilliseconds(1800)
+        while ((Get-Date) -lt $deadline) {
+            if ((GetState).Muted -eq $true) { $sawMuted = $true; break }
+            Start-Sleep -Milliseconds 80
+        }
+        $null = $inj.WaitForExit(5000)
+        $afterLive = $false
+        $deadline = (Get-Date).AddMilliseconds(1800)
+        while ((Get-Date) -lt $deadline) {
+            $s = GetState
+            if ($s -and $s.Muted -eq $false) { $afterLive = $true; break }
+            Start-Sleep -Milliseconds 80
+        }
         Stop-Bg $p
         Stop-Bg $inj
-        Check "push-to-mute holds MUTED while held" ($mid -eq $true)
-        Check "push-to-mute unmutes on release" ($after -eq $false)
+        Check "push-to-mute holds MUTED while held" $sawMuted
+        Check "push-to-mute unmutes on release" $afterLive
         SetMuted $false
 
         $log = Join-Path $tmp "listen_xbutton"
@@ -215,6 +224,17 @@ try {
         $out = Read-BgLog $log
         Stop-Bg $p
         Check "mouse XButton hotkey works" ($exited -and $out -match 'hotkey Alt\+XButton1: Pressed') $out
+        SetMuted $false
+
+        $log = Join-Path $tmp "listen_pause"
+        $p = StartBg $exe @("listen", "--hotkey", "Pause", "--action", "mic-toggle", "--once", "--max-seconds", "7") $log
+        Start-Sleep -Milliseconds 1500
+        $null = Run $exe @("inject", "--key", "Pause", "--hold-ms", "60") 5000
+        $exited = $p.WaitForExit(8000)
+        Start-Sleep -Milliseconds 300
+        $out = Read-BgLog $log
+        Stop-Bg $p
+        Check "Pause key hotkey works" ($exited -and $out -match 'hotkey Pause: Pressed') $out
         if ($origMuted -ne $null) { SetMuted $origMuted }
     }
 
@@ -297,6 +317,22 @@ try {
         $null = Run $exe @("unmute", "input") 6000
         Start-Sleep -Milliseconds 1400
         Check "external CLI unmute syncs into settings" ((CheckboxState $sw 102) -eq 0)
+
+        # Assign an advanced slot via the settings capture button (Toggle = 140):
+        # it must auto-enable advanced hotkeys and then work.
+        $advBtn = [It]::GetDlgItem($sw, 140)
+        [void][It]::PostMessageW($advBtn, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) # posted BM_CLICK
+        Start-Sleep -Milliseconds 900
+        $null = Run $exe @("inject", "--key", "Ctrl+Alt+Shift+F9", "--hold-ms", "60") 5000
+        Start-Sleep -Milliseconds 1200
+        $saved = Get-Content $cfgPath -Raw | ConvertFrom-Json
+        Check "advanced hotkey capture auto-enables advanced hotkeys" ($saved.advanced_hotkeys_enabled -eq $true -and $saved.extra_hotkeys.toggle.key -eq "Ctrl+Alt+Shift+F9") ("enabled=" + $saved.advanced_hotkeys_enabled + " key=" + $saved.extra_hotkeys.toggle.key)
+        $null = Run $exe @("inject", "--key", "Ctrl+Alt+Shift+F9", "--hold-ms", "60") 5000
+        Start-Sleep -Milliseconds 900
+        Check "captured advanced hotkey toggles mic" ((GetState).Muted -eq $true)
+        $null = Run $exe @("inject", "--key", "Ctrl+Alt+Shift+F9", "--hold-ms", "60") 5000
+        Start-Sleep -Milliseconds 900
+        Check "advanced hotkey toggles back" ((GetState).Muted -eq $false)
 
         [void][It]::PostMessageW($tray, 0x0111, [IntPtr]2, [IntPtr]::Zero) # CMD_TOGGLE_MUTE
         Start-Sleep -Milliseconds 1000

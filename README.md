@@ -284,14 +284,15 @@ cargo clippy --all-targets -- -D warnings
   config defaults/validation/portable paths, SHA-256 vectors, version
   comparison, URL parsing, icon container layout, updater helpers.
 - **Integration tests** — `scripts/integration-tests.ps1` drives the release
-  binary end to end on a real desktop (38 checks):
+  binary end to end on a real desktop (42 checks):
   - audio CLI roundtrips (mute/unmute/toggle/volume/play, state restored),
   - global hotkeys via `listen` + `inject` (click, push-to-mute hold,
-    XButton),
+    XButton, Pause),
   - overlay window geometry, muted pixel and clean shutdown,
   - tray application: settings window, hotkey toggling, checkbox sync from
-    hotkeys and from external CLI changes, tray menu toggle, minimize-on-close,
-    tray Show, clean exit, config persistence,
+    hotkeys and from external CLI changes, advanced hotkey capture (auto-enables
+    advanced hotkeys), tray menu toggle, minimize-on-close, tray Show, clean
+    exit, config persistence,
   - portable mode: title suffix, config created next to the exe, `%APPDATA%`
     untouched,
   - updater against a local HTTP feed (`--check`, `--install` with checksum,
@@ -330,7 +331,7 @@ Measured on the development machine (Windows 11, GNU toolchain), release build:
 | `list input` start time | median 32.9 ms (first run after build ~120 ms incl. AV scan) | < 60 ms warm |
 | Tray app idle memory | 13.7 MiB working set / 2.4 MiB private | < 15 MiB |
 | Unit tests | 84 | — |
-| Integration checks | 38 | — |
+| Integration checks | 42 | — |
 
 Size history by stage: 301 KB (MVP CLI) → 371 KB (+ hotkeys) → 409→425 KB
 (+ sounds, overlay) → 576 KB (+ tray app, settings, config, serde) →

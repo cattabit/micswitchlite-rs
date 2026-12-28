@@ -90,7 +90,7 @@ executable, so the same binary can be used in both modes.
 | `initial_state` | string | `"any"` | Microphone state applied at startup in toggle mode: `any` (leave as is), `muted`, `unmuted`. In the hold modes the startup state is fixed (muted for push-to-talk, unmuted for push-to-mute). |
 | `mute_mode` | string | `"toggle"` | `toggle`, `push-to-talk` or `push-to-mute` — what the main hotkey does. |
 | `hotkey` | object | see below | Main hotkey slot (action depends on `mute_mode`). |
-| `advanced_hotkeys_enabled` | bool | `false` | Enables the five extra microphone slots. |
+| `advanced_hotkeys_enabled` | bool | `false` | Enables the five extra microphone slots. Capturing a hotkey for an advanced slot in the settings window turns this on automatically. |
 | `extra_hotkeys` | object | empty slots | Slots `toggle`, `mute`, `unmute`, `push_to_talk`, `push_to_mute`. |
 | `output_control` | object | disabled | Output (playback) device control slots. |
 | `notifications` | object | disabled | Sound feedback on microphone state changes. |

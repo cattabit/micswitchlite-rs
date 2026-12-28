@@ -803,10 +803,13 @@ fn create_tray_window() -> Result<HWND, String> {
         let module = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
         let instance = HINSTANCE(module.0);
         let class_name: PCWSTR = w!("MicSwitchLiteTray");
+        let app_icon = tray::load_app_icon(instance).unwrap_or_default();
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(tray_proc),
             hInstance: instance,
+            hIcon: app_icon,
+            hIconSm: app_icon,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: class_name,
             ..Default::default()

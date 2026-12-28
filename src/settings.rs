@@ -784,6 +784,13 @@ fn capture_hotkey(state: &SettingsState, button_id: i32) {
             } else {
                 slot.key = text.clone();
             }
+            // Assigning a hotkey to an advanced slot implies the user wants
+            // the advanced hotkeys active.
+            let is_advanced = (ID_HK_EXTRA_BASE..ID_HK_EXTRA_BASE + 10).contains(&button_id);
+            if is_advanced && !cfg.advanced_hotkeys_enabled {
+                cfg.advanced_hotkeys_enabled = true;
+                set_check(state.hwnd, ID_HK_ADVANCED, true);
+            }
             if cfg.validate().is_ok() {
                 {
                     let mut current = state.ctx.config.lock().unwrap();
@@ -791,7 +798,12 @@ fn capture_hotkey(state: &SettingsState, button_id: i32) {
                 }
                 (state.ctx.on_apply)(&cfg);
                 set_text(state.hwnd, button_id, &text);
-                set_text(state.hwnd, ID_STATUS, "Hotkey set");
+                let status = if is_advanced {
+                    "Hotkey set (advanced hotkeys enabled)"
+                } else {
+                    "Hotkey set"
+                };
+                set_text(state.hwnd, ID_STATUS, status);
             }
         }
         Ok(None) => {
@@ -1054,10 +1066,15 @@ pub fn create(owner: HWND, ctx: Arc<SettingsContext>) -> Result<HWND, String> {
         let _ = InitCommonControlsEx(&icc);
         let module = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
         let instance = windows::Win32::Foundation::HINSTANCE(module.0);
+        let app_icon = crate::tray::load_app_icon(instance).unwrap_or_default();
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(settings_proc),
             hInstance: instance,
+            // One icon for both slots: identical artwork in the title bar and
+            // the taskbar.
+            hIcon: app_icon,
+            hIconSm: app_icon,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(
                 (COLOR_WINDOW.0 + 1) as isize as *mut c_void,

@@ -4,7 +4,7 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
     DeleteObject, GetDC, HGDIOBJ, ReleaseDC,
@@ -15,8 +15,9 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    HICON, ICONINFO, MF_SEPARATOR, MF_STRING, PostMessageW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+    GetSystemMetrics, HICON, ICONINFO, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MF_SEPARATOR,
+    MF_STRING, PostMessageW, SM_CXICON, SM_CYICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
+    TrackPopupMenu, WM_NULL,
 };
 use windows::core::{PCWSTR, w};
 
@@ -70,6 +71,24 @@ pub fn make_icon(size: u32, muted: bool) -> Result<HICON, String> {
         let _ = DeleteObject(HGDIOBJ(color.0));
         ReleaseDC(None, screen_dc);
         icon
+    }
+}
+
+/// Loads the application icon embedded into the exe (resource id 1 from
+/// build.rs) at the system large icon size. The same handle is used for both
+/// the big and the small window class icon so the title bar and the taskbar
+/// always show identical artwork (the title bar scales it down).
+pub fn load_app_icon(instance: HINSTANCE) -> Option<HICON> {
+    unsafe {
+        let cx = GetSystemMetrics(SM_CXICON);
+        let cy = GetSystemMetrics(SM_CYICON);
+        // MAKEINTRESOURCEW(1): the resource id lives in the pointer slot
+        // itself (id 1 is intentionally unaligned, so ptr::dangling is wrong).
+        #[allow(clippy::manual_dangling_ptr)]
+        let name = PCWSTR(1 as *const u16);
+        LoadImageW(Some(instance), name, IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR)
+            .ok()
+            .map(|handle| HICON(handle.0))
     }
 }
 
