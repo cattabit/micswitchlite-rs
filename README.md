@@ -336,7 +336,7 @@ Measured on the development machine (Windows 11, GNU toolchain), release build:
 
 | Metric | Value | Target |
 |---|---|---|
-| Executable size | 1,060,864 bytes (~1036 KiB) GNU build; 912,896 bytes (~892 KiB) CI MSVC build (0.1.1) | ≤ 3 MiB gate (goal 1.5 MiB) |
+| Executable size | 1,060,864 bytes (~1036 KiB) GNU build; 945,152 bytes (~923 KiB) CI MSVC build (0.2.0) | ≤ 3 MiB gate (goal 1.5 MiB) |
 | Portable ZIP | 363,050 bytes | — |
 | `list input` start time | median 32.9 ms (first run after build ~120 ms incl. AV scan) | < 60 ms warm |
 | Tray app idle memory | 13.7 MiB working set / 2.4 MiB private | < 15 MiB |

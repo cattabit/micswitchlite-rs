@@ -41,6 +41,8 @@ All notable changes to MicSwitchLite are documented here. The project follows
   logged). Local GNU build: exe 1,060,864 bytes (~1036 KiB), portable ZIP
   363,050 bytes.
 
+Published: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.2.0
+
 [0.2.0]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.2.0
 
 ## [0.1.1] — 2026-12-28
