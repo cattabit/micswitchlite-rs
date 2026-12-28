@@ -6,6 +6,8 @@ pub mod synth;
 pub mod wav;
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::{self, JoinHandle};
 
@@ -127,7 +129,13 @@ pub fn play(output: Option<&str>, clip: &Pcm, volume: f32) -> Result<(), String>
 /// only the newest pending request is played (like the original app, which
 /// switched to the latest notification instead of queueing them all).
 pub struct Notifier {
-    tx: Sender<SoundSpec>,
+    /// `None` only after `Drop` closed the channel; keeping it optional lets
+    /// `Drop` close the sender *before* joining the worker (joining while the
+    /// sender is still alive would deadlock: the worker blocks in `recv`).
+    tx: Option<Sender<SoundSpec>>,
+    /// Set by `Drop`: the worker must stop without playing queued sounds so
+    /// shutdown/apply does not wait for stale notifications.
+    stopping: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -136,13 +144,21 @@ impl Notifier {
         let (tx, rx) = channel::<SoundSpec>();
         let worker_output = output;
         let worker_volume = volume;
+        let stopping = Arc::new(AtomicBool::new(false));
+        let worker_stopping = Arc::clone(&stopping);
         let worker = thread::Builder::new()
             .name("notify-audio".to_string())
             .spawn(move || {
                 loop {
                     let Ok(mut spec) = rx.recv() else { return };
+                    if worker_stopping.load(Ordering::SeqCst) {
+                        return;
+                    }
                     while let Ok(newer) = rx.try_recv() {
                         spec = newer;
+                    }
+                    if worker_stopping.load(Ordering::SeqCst) {
+                        return;
                     }
                     match spec.load() {
                         Ok(clip) => {
@@ -164,20 +180,34 @@ impl Notifier {
                         }
                         Err(e) => eprintln!("notification sound error: {e}"),
                     }
+                    if worker_stopping.load(Ordering::SeqCst) {
+                        return;
+                    }
                 }
             })
             .ok();
-        Self { tx, worker }
+        Self {
+            tx: Some(tx),
+            stopping,
+            worker,
+        }
     }
 
     pub fn play(&self, spec: SoundSpec) {
-        let _ = self.tx.send(spec);
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(spec);
+        }
     }
 }
 
 impl Drop for Notifier {
     fn drop(&mut self) {
-        // Dropping the sender wakes the worker (recv -> Err) so it exits.
+        // Close the channel first: dropping the sender wakes the worker
+        // (`recv` -> Err) so it exits and `join` returns. Joining before the
+        // sender is dropped deadlocks forever, which used to freeze the
+        // runtime thread on the next config re-apply (hotkeys dead, Exit hung).
+        self.stopping.store(true, Ordering::SeqCst);
+        drop(self.tx.take());
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -238,6 +268,22 @@ mod tests {
         assert_eq!(clip.sample_rate, synth::SAMPLE_RATE);
         assert_eq!(clip.duration_ms(), 90);
         clip.validate().unwrap();
+    }
+
+    #[test]
+    fn dropping_notifier_does_not_deadlock() {
+        let notifier = Notifier::new(None, 1.0);
+        let (done_tx, done_rx) = channel::<()>();
+        thread::spawn(move || {
+            drop(notifier);
+            let _ = done_tx.send(());
+        });
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .is_ok(),
+            "Notifier::drop deadlocked while joining the worker"
+        );
     }
 
     #[test]

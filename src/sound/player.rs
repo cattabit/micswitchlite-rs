@@ -136,8 +136,7 @@ fn render_clip(clip: &Pcm, mix: &MixFormat, volume: f32) -> Vec<u8> {
 /// until playback finishes or fails.
 pub fn play(output: Option<&str>, clip: &Pcm, volume: f32) -> Result<(), String> {
     clip.validate()?;
-    let t_enter = std::time::Instant::now();
-    let result = audio::with_device(Flow::Output, output, |device| {
+    audio::with_device(Flow::Output, output, |device| {
         let client: IAudioClient = unsafe { device.Activate::<IAudioClient>(CLSCTX_ALL, None) }
             .map_err(|e| format!("Activate(IAudioClient) failed: {e}"))?;
         let fmt_ptr =
@@ -148,15 +147,7 @@ pub fn play(output: Option<&str>, clip: &Pcm, volume: f32) -> Result<(), String>
         let result = play_with_format(&client, fmt_ptr, clip, volume);
         unsafe { CoTaskMemFree(Some(fmt_ptr as *const std::ffi::c_void)) };
         result
-    });
-    if debug_play() {
-        eprintln!("debug: with_device returned at +{:?}", t_enter.elapsed());
-    }
-    result
-}
-
-fn debug_play() -> bool {
-    std::env::var_os("MICSWITCHLITE_DEBUG_PLAY").is_some()
+    })
 }
 
 fn play_with_format(
@@ -165,13 +156,9 @@ fn play_with_format(
     clip: &Pcm,
     volume: f32,
 ) -> Result<(), String> {
-    let t0 = std::time::Instant::now();
     let mix = parse_mix_format(fmt_ptr)?;
     unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, BUFFER_HNS, 0, fmt_ptr, None) }
         .map_err(|e| format!("IAudioClient::Initialize failed: {e}"))?;
-    if debug_play() {
-        eprintln!("debug: init done at +{:?}, mix={mix:?}", t0.elapsed());
-    }
 
     let render: IAudioRenderClient = unsafe { client.GetService::<IAudioRenderClient>() }
         .map_err(|e| format!("GetService(IAudioRenderClient) failed: {e}"))?;
@@ -211,24 +198,19 @@ fn play_with_format(
         thread::sleep(Duration::from_millis(chunk_ms.clamp(1, 10)));
     }
 
-    // Let the device drain what is still buffered (bounded wait).
-    if debug_play() {
-        eprintln!("debug: written all at +{:?}", t0.elapsed());
-    }
-    for _ in 0..400 {
+    // Let the device drain the clip, bounded by its own duration + latency
+    // margin (waiting for the endpoint padding to reach zero can stall for
+    // much longer than the clip itself when the engine keeps a buffer open).
+    let clip_ms = total_frames as u64 * 1000 / mix.sample_rate.max(1) as u64;
+    let deadline = std::time::Instant::now() + Duration::from_millis(clip_ms + 80);
+    while std::time::Instant::now() < deadline {
         match unsafe { client.GetCurrentPadding() } {
             Ok(0) | Err(_) => break,
             Ok(_) => thread::sleep(Duration::from_millis(5)),
         }
     }
-    if debug_play() {
-        eprintln!("debug: drained at +{:?}", t0.elapsed());
-    }
     unsafe {
         let _ = client.Stop();
-    }
-    if debug_play() {
-        eprintln!("debug: stopped at +{:?}", t0.elapsed());
     }
     Ok(())
 }

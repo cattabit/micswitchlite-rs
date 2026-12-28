@@ -3,6 +3,32 @@
 All notable changes to MicSwitchLite are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] — 2026-12-28
+
+### Fixed
+
+- **Deadlock after enabling notification sounds.** Enabling notifications and
+  then changing any setting (e.g. the volume slider) froze the runtime thread:
+  `Notifier::drop` joined its audio worker while the channel sender was still
+  alive, so the worker never left `recv()`. Symptoms: keyboard/mouse hotkeys
+  stopped toggling the microphone, and "Exit app" hung until the process was
+  killed from Task Manager. The sender is now closed before the join
+  (regression test `dropping_notifier_does_not_deadlock` plus integration
+  checks for "notifications enabled + volume changed keeps hotkeys working").
+- Notifier shutdown no longer drains stale queued notification sounds: a
+  `stopping` flag is set before joining, and playback drain waits are bounded
+  by the clip duration instead of waiting for the device buffer to report zero,
+  so config re-apply and exit are prompt.
+- Removed the `MICSWITCHLITE_DEBUG_PLAY` stderr tracing from the playback path
+  (debug-only output could stall playback on a redirected stderr handle).
+
+### Tests
+
+- 85 unit tests, 45 integration checks. Local GNU build: exe 1,027,072
+  bytes, portable ZIP 348,293 bytes.
+
+[0.1.1]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.1.1
+
 ## [0.1.0] — 2026-12-28
 
 First complete release: a standalone ~1 MB Windows tray application, no

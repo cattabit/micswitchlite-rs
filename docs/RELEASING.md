@@ -67,7 +67,7 @@ The updater contract is fixed: it always reads exactly
 # on a Windows machine with Rust
 scripts\package.ps1        # release build, dist/ assets (incl. portable zip), 3 MiB size gate
 scripts\metrics.ps1        # size, start time, idle memory (record in README)
-scripts\integration-tests.ps1   # 42 end-to-end checks on a real desktop
+scripts\integration-tests.ps1   # 45 end-to-end checks on a real desktop
 cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check
 ```
 

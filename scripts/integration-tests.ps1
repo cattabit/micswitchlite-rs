@@ -115,6 +115,36 @@ function Read-BgLog([string]$outFile) {
     return $text
 }
 
+function Wait-BgLog([string]$outFile, [string]$pattern, [int]$timeoutMs = 4000) {
+    $deadline = (Get-Date).AddMilliseconds($timeoutMs)
+    while ((Get-Date) -lt $deadline) {
+        if ((Read-BgLog $outFile) -match $pattern) { return $true }
+        Start-Sleep -Milliseconds 50
+    }
+    return $false
+}
+
+function InjectUntilLog([string]$key, [string]$log, [string]$pattern, [int]$tries = 3) {
+    for ($i = 0; $i -lt $tries; $i++) {
+        $null = Run $exe @("inject", "--key", $key, "--hold-ms", "60") 5000
+        if (Wait-BgLog $log $pattern 1300) { return $true }
+    }
+    return $false
+}
+
+function InjectUntilMuted([string]$key, [bool]$wantMuted, [int]$tries = 3) {
+    for ($i = 0; $i -lt $tries; $i++) {
+        $null = Run $exe @("inject", "--key", $key, "--hold-ms", "60") 5000
+        $deadline = (Get-Date).AddMilliseconds(1400)
+        while ((Get-Date) -lt $deadline) {
+            $s = GetState
+            if ($s -and $s.Muted -eq $wantMuted) { return $true }
+            Start-Sleep -Milliseconds 60
+        }
+    }
+    return $false
+}
+
 function GetState([string]$flow = "input") {
     $r = Run $exe @("state", $flow) 6000
     if ($r.Code -ne 0) { return $null }
@@ -180,10 +210,12 @@ try {
         Skip "hotkey tests" "no active input endpoint"
     } else {
         SetMuted $false
+
         $log = Join-Path $tmp "listen_click"
-        $p = StartBg $exe @("listen", "--hotkey", "Ctrl+Alt+Shift+F11", "--action", "mic-toggle", "--once", "--max-seconds", "8") $log
-        Start-Sleep -Milliseconds 1500
-        $null = Run $exe @("inject", "--key", "Ctrl+Alt+Shift+F11", "--hold-ms", "60") 5000
+        $p = StartBg $exe @("listen", "--hotkey", "Ctrl+Alt+Shift+F11", "--action", "mic-toggle", "--once", "--max-seconds", "10") $log
+        $null = Wait-BgLog $log 'listening:' 5000
+        Start-Sleep -Milliseconds 300
+        $null = InjectUntilLog "Ctrl+Alt+Shift+F11" $log 'hotkey Ctrl\+Alt\+Shift\+F11: Pressed'
         $exited = $p.WaitForExit(9000)
         Start-Sleep -Milliseconds 300
         $out = Read-BgLog $log
@@ -192,34 +224,39 @@ try {
         SetMuted $false
 
         $log = Join-Path $tmp "listen_ptm"
-        $p = StartBg $exe @("listen", "--hotkey", "Ctrl+Alt+Shift+F10", "--action", "mic-ptm", "--max-seconds", "9") $log
-        Start-Sleep -Milliseconds 2000
-        $inj = StartBg $exe @("inject", "--key", "Ctrl+Alt+Shift+F10", "--hold-ms", "1200") (Join-Path $tmp "inj_ptm")
+        $p = StartBg $exe @("listen", "--hotkey", "Ctrl+Alt+Shift+F10", "--action", "mic-ptm", "--max-seconds", "12") $log
+        $null = Wait-BgLog $log 'listening:' 5000
+        Start-Sleep -Milliseconds 300
+        SetMuted $false
         $sawMuted = $false
-        $deadline = (Get-Date).AddMilliseconds(1800)
-        while ((Get-Date) -lt $deadline) {
-            if ((GetState).Muted -eq $true) { $sawMuted = $true; break }
-            Start-Sleep -Milliseconds 80
+        for ($attempt = 1; $attempt -le 2 -and -not $sawMuted; $attempt++) {
+            $inj = StartBg $exe @("inject", "--key", "Ctrl+Alt+Shift+F10", "--hold-ms", "1300") (Join-Path $tmp "inj_ptm$attempt")
+            $deadline = (Get-Date).AddMilliseconds(1900)
+            while ((Get-Date) -lt $deadline) {
+                if ((GetState).Muted -eq $true) { $sawMuted = $true; break }
+                Start-Sleep -Milliseconds 70
+            }
+            $null = $inj.WaitForExit(5000)
+            Stop-Bg $inj
         }
-        $null = $inj.WaitForExit(5000)
         $afterLive = $false
-        $deadline = (Get-Date).AddMilliseconds(1800)
+        $deadline = (Get-Date).AddMilliseconds(2500)
         while ((Get-Date) -lt $deadline) {
             $s = GetState
             if ($s -and $s.Muted -eq $false) { $afterLive = $true; break }
-            Start-Sleep -Milliseconds 80
+            Start-Sleep -Milliseconds 70
         }
         Stop-Bg $p
-        Stop-Bg $inj
         Check "push-to-mute holds MUTED while held" $sawMuted
         Check "push-to-mute unmutes on release" $afterLive
         SetMuted $false
 
         $log = Join-Path $tmp "listen_xbutton"
-        $p = StartBg $exe @("listen", "--hotkey", "Alt+XButton1", "--action", "mic-toggle", "--once", "--max-seconds", "7") $log
-        Start-Sleep -Milliseconds 1500
-        $null = Run $exe @("inject", "--key", "Alt+XButton1", "--hold-ms", "60") 5000
-        $exited = $p.WaitForExit(8000)
+        $p = StartBg $exe @("listen", "--hotkey", "Alt+XButton1", "--action", "mic-toggle", "--once", "--max-seconds", "10") $log
+        $null = Wait-BgLog $log 'listening:' 5000
+        Start-Sleep -Milliseconds 300
+        $null = InjectUntilLog "Alt+XButton1" $log 'hotkey Alt\+XButton1: Pressed'
+        $exited = $p.WaitForExit(9000)
         Start-Sleep -Milliseconds 300
         $out = Read-BgLog $log
         Stop-Bg $p
@@ -227,10 +264,11 @@ try {
         SetMuted $false
 
         $log = Join-Path $tmp "listen_pause"
-        $p = StartBg $exe @("listen", "--hotkey", "Pause", "--action", "mic-toggle", "--once", "--max-seconds", "7") $log
-        Start-Sleep -Milliseconds 1500
-        $null = Run $exe @("inject", "--key", "Pause", "--hold-ms", "60") 5000
-        $exited = $p.WaitForExit(8000)
+        $p = StartBg $exe @("listen", "--hotkey", "Pause", "--action", "mic-toggle", "--once", "--max-seconds", "10") $log
+        $null = Wait-BgLog $log 'listening:' 5000
+        Start-Sleep -Milliseconds 300
+        $null = InjectUntilLog "Pause" $log 'hotkey Pause: Pressed'
+        $exited = $p.WaitForExit(9000)
         Start-Sleep -Milliseconds 300
         $out = Read-BgLog $log
         Stop-Bg $p
@@ -246,9 +284,14 @@ try {
         Skip "overlay window tests" "no interactive desktop"
     } else {
         $log = Join-Path $tmp "overlay"
-        $p = StartBg $exe @("overlay", "--pos", "200,200", "--size", "120", "--muted", "--max-seconds", "4") $log
-        Start-Sleep -Milliseconds 1300
-        $h = [It]::FindClass("MicSwitchLiteOverlay")
+        $p = StartBg $exe @("overlay", "--pos", "200,200", "--size", "120", "--muted", "--max-seconds", "6") $log
+        $h = [IntPtr]::Zero
+        $deadline = (Get-Date).AddMilliseconds(5000)
+        while ((Get-Date) -lt $deadline) {
+            $h = [It]::FindClass("MicSwitchLiteOverlay")
+            if ($h -ne [IntPtr]::Zero) { break }
+            Start-Sleep -Milliseconds 100
+        }
         Check "overlay window exists" ($h -ne [IntPtr]::Zero)
         if ($h -ne [IntPtr]::Zero) {
             $r = [It]::RectOf($h)
@@ -292,54 +335,95 @@ try {
         } | ConvertTo-Json -Depth 6
         [System.IO.File]::WriteAllText($cfgPath, $cfg)
         $log = Join-Path $tmp "app"
-        $p = StartBg $exe @("app", "--config", $cfgPath, "--show", "--max-seconds", "60") $log
-        Start-Sleep -Milliseconds 2400
-        $sw = [It]::FindClass("MicSwitchLiteSettings")
+        $p = StartBg $exe @("app", "--config", $cfgPath, "--show", "--max-seconds", "90") $log
+        $sw = [IntPtr]::Zero
+        $deadline = (Get-Date).AddMilliseconds(9000)
+        while ((Get-Date) -lt $deadline) {
+            $sw = [It]::FindClass("MicSwitchLiteSettings")
+            if ($sw -ne [IntPtr]::Zero -and [It]::IsWindowVisible($sw)) { break }
+            Start-Sleep -Milliseconds 150
+        }
+        Start-Sleep -Milliseconds 400
         $tray = [It]::FindClass("MicSwitchLiteTray")
         Check "settings window opened" ($sw -ne [IntPtr]::Zero -and [It]::IsWindowVisible($sw))
         Check "tray window exists" ($tray -ne [IntPtr]::Zero)
         Check "overlay created by app" ([It]::FindClass("MicSwitchLiteOverlay") -ne [IntPtr]::Zero)
 
-        $null = Run $exe @("inject", "--key", "Ctrl+Alt+Shift+F11", "--hold-ms", "60") 5000
-        Start-Sleep -Milliseconds 900
-        $afterHotkey = (GetState).Muted
-        Check "app hotkey toggles mic" ($afterHotkey -eq $true)
-        $box = CheckboxState $sw 102
+        $afterHotkey = InjectUntilMuted "Ctrl+Alt+Shift+F11" $true
+        Check "app hotkey toggles mic" $afterHotkey
+        $box = -1
+        $deadline = (Get-Date).AddMilliseconds(1500)
+        while ((Get-Date) -lt $deadline) { $box = CheckboxState $sw 102; if ($box -eq 1) { break }; Start-Sleep -Milliseconds 60 }
         Check "settings Muted checkbox follows hotkey" ($box -eq 1) "checkbox=$box"
-        $null = Run $exe @("inject", "--key", "Ctrl+Alt+Shift+F11", "--hold-ms", "60") 5000
-        Start-Sleep -Milliseconds 900
-        Check "second hotkey returns to live" ((GetState).Muted -eq $false)
-        Check "settings checkbox back to 0" ((CheckboxState $sw 102) -eq 0)
+        Check "second hotkey returns to live" (InjectUntilMuted "Ctrl+Alt+Shift+F11" $false)
+        $box = -1
+        $deadline = (Get-Date).AddMilliseconds(1500)
+        while ((Get-Date) -lt $deadline) { $box = CheckboxState $sw 102; if ($box -eq 0) { break }; Start-Sleep -Milliseconds 60 }
+        Check "settings checkbox back to 0" ($box -eq 0)
 
         $null = Run $exe @("mute", "input") 6000
-        Start-Sleep -Milliseconds 1400
-        Check "external CLI mute syncs into settings" ((CheckboxState $sw 102) -eq 1)
+        $box = 0
+        $deadline = (Get-Date).AddMilliseconds(3000)
+        while ((Get-Date) -lt $deadline) { if ((CheckboxState $sw 102) -eq 1) { $box = 1; break }; Start-Sleep -Milliseconds 100 }
+        Check "external CLI mute syncs into settings" ($box -eq 1)
         $null = Run $exe @("unmute", "input") 6000
-        Start-Sleep -Milliseconds 1400
-        Check "external CLI unmute syncs into settings" ((CheckboxState $sw 102) -eq 0)
+        $box = 1
+        $deadline = (Get-Date).AddMilliseconds(3000)
+        while ((Get-Date) -lt $deadline) { if ((CheckboxState $sw 102) -eq 0) { $box = 0; break }; Start-Sleep -Milliseconds 100 }
+        Check "external CLI unmute syncs into settings" ($box -eq 0)
 
         # Assign an advanced slot via the settings capture button (Toggle = 140):
-        # it must auto-enable advanced hotkeys and then work.
+        # it must auto-enable advanced hotkeys and then work. Retry because on a
+        # live desktop a stray physical click can end the capture early.
         $advBtn = [It]::GetDlgItem($sw, 140)
-        [void][It]::PostMessageW($advBtn, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) # posted BM_CLICK
-        Start-Sleep -Milliseconds 900
-        $null = Run $exe @("inject", "--key", "Ctrl+Alt+Shift+F9", "--hold-ms", "60") 5000
-        Start-Sleep -Milliseconds 1200
+        $captured = $false
+        $saved = $null
+        for ($attempt = 1; $attempt -le 3 -and -not $captured; $attempt++) {
+            [void][It]::PostMessageW($advBtn, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) # posted BM_CLICK
+            Start-Sleep -Milliseconds 300
+            $null = Run $exe @("inject", "--key", "Ctrl+Alt+Shift+F9", "--hold-ms", "60") 5000
+            $deadline = (Get-Date).AddMilliseconds(7000)
+            while ((Get-Date) -lt $deadline) {
+                Start-Sleep -Milliseconds 120
+                try { $saved = Get-Content $cfgPath -Raw | ConvertFrom-Json } catch { continue }
+                if ($saved.advanced_hotkeys_enabled -eq $true -and $saved.extra_hotkeys.toggle.key -eq "Ctrl+Alt+Shift+F9") { $captured = $true; break }
+                if ($saved.extra_hotkeys.toggle.key -and $saved.extra_hotkeys.toggle.key -ne "Ctrl+Alt+Shift+F9") { break }
+            }
+        }
+        Check "advanced hotkey capture auto-enables advanced hotkeys" $captured ("enabled=" + $saved.advanced_hotkeys_enabled + " key=" + $saved.extra_hotkeys.toggle.key)
+        SetMuted $false
+        Start-Sleep -Milliseconds 300
+        Check "captured advanced hotkey toggles mic" (InjectUntilMuted "Ctrl+Alt+Shift+F9" $true)
+        Check "advanced hotkey toggles back" (InjectUntilMuted "Ctrl+Alt+Shift+F9" $false)
+
+        # Notification sounds: enabling them and then touching any other
+        # setting re-applies the config (the notifier is rebuilt). Regression:
+        # Notifier::drop used to deadlock joining a worker whose channel was
+        # still open, freezing the runtime thread (hotkeys dead, Exit hung).
+        $notifBox = [It]::GetDlgItem($sw, 110)
+        [void][It]::PostMessageW($notifBox, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) # enable notifications
+        Start-Sleep -Milliseconds 800
+        $vol = [It]::GetDlgItem($sw, 115)
+        [void][It]::SendMessageW($vol, 0x0405, [IntPtr]1, [IntPtr]40) # TBM_SETPOS: 40%
+        [void][It]::PostMessageW($sw, 0x0114, [IntPtr]((4 -shl 16) -bor 40), $vol) # WM_HSCROLL TB_THUMBPOSITION
+        Start-Sleep -Milliseconds 800
         $saved = Get-Content $cfgPath -Raw | ConvertFrom-Json
-        Check "advanced hotkey capture auto-enables advanced hotkeys" ($saved.advanced_hotkeys_enabled -eq $true -and $saved.extra_hotkeys.toggle.key -eq "Ctrl+Alt+Shift+F9") ("enabled=" + $saved.advanced_hotkeys_enabled + " key=" + $saved.extra_hotkeys.toggle.key)
-        $null = Run $exe @("inject", "--key", "Ctrl+Alt+Shift+F9", "--hold-ms", "60") 5000
-        Start-Sleep -Milliseconds 900
-        Check "captured advanced hotkey toggles mic" ((GetState).Muted -eq $true)
-        $null = Run $exe @("inject", "--key", "Ctrl+Alt+Shift+F9", "--hold-ms", "60") 5000
-        Start-Sleep -Milliseconds 900
-        Check "advanced hotkey toggles back" ((GetState).Muted -eq $false)
+        Check "notifications enabled and volume changed" ($saved.notifications.enabled -eq $true -and $saved.notifications.volume -eq 40) ("enabled=" + $saved.notifications.enabled + " vol=" + $saved.notifications.volume)
+        SetMuted $false
+        Start-Sleep -Milliseconds 200
+        Check "hotkey still toggles after notifier re-apply" (InjectUntilMuted "Ctrl+Alt+Shift+F11" $true)
+        Check "hotkey toggles back after notifier re-apply" (InjectUntilMuted "Ctrl+Alt+Shift+F11" $false)
 
         [void][It]::PostMessageW($tray, 0x0111, [IntPtr]2, [IntPtr]::Zero) # CMD_TOGGLE_MUTE
-        Start-Sleep -Milliseconds 1000
-        Check "tray menu toggle mutes" ((GetState).Muted -eq $true)
+        $muted = $false
+        $deadline = (Get-Date).AddMilliseconds(2500)
+        while ((Get-Date) -lt $deadline) { $s = GetState; if ($s -and $s.Muted -eq $true) { $muted = $true; break }; Start-Sleep -Milliseconds 70 }
+        Check "tray menu toggle mutes" $muted
         [void][It]::PostMessageW($tray, 0x0111, [IntPtr]2, [IntPtr]::Zero)
-        Start-Sleep -Milliseconds 1000
-        Check "tray menu toggle unmutes" ((GetState).Muted -eq $false)
+        $live = $false
+        $deadline = (Get-Date).AddMilliseconds(2500)
+        while ((Get-Date) -lt $deadline) { $s = GetState; if ($s -and $s.Muted -eq $false) { $live = $true; break }; Start-Sleep -Milliseconds 70 }
+        Check "tray menu toggle unmutes" $live
 
         $close = [It]::GetDlgItem($sw, 190)
         [void][It]::SendMessageW($close, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) # BM_CLICK Close
@@ -437,11 +521,20 @@ try {
     } else {
         $cfgPath = Join-Path $tmp "single.json"
         [System.IO.File]::WriteAllText($cfgPath, (@{ version = 1; start_minimized = $true } | ConvertTo-Json -Depth 4))
-        $p = StartBg $exe @("app", "--config", $cfgPath, "--max-seconds", "25") (Join-Path $tmp "single1")
-        Start-Sleep -Milliseconds 2200
+        $p = StartBg $exe @("app", "--config", $cfgPath, "--max-seconds", "30") (Join-Path $tmp "single1")
+        $deadline = (Get-Date).AddMilliseconds(8000)
+        while ((Get-Date) -lt $deadline) {
+            if ([It]::FindClass("MicSwitchLiteTray") -ne [IntPtr]::Zero) { break }
+            Start-Sleep -Milliseconds 150
+        }
         $p2 = StartBg $exe @("app", "--config", $cfgPath) (Join-Path $tmp "single2")
-        Start-Sleep -Milliseconds 1500
-        $dlg = [It]::FindClassTitle("#32770", "MicSwitchLite")
+        $dlg = [IntPtr]::Zero
+        $deadline = (Get-Date).AddMilliseconds(6000)
+        while ((Get-Date) -lt $deadline) {
+            $dlg = [It]::FindClassTitle("#32770", "MicSwitchLite")
+            if ($dlg -ne [IntPtr]::Zero) { break }
+            Start-Sleep -Milliseconds 150
+        }
         Check "second instance shows already-running dialog" ($dlg -ne [IntPtr]::Zero)
         if ($dlg -ne [IntPtr]::Zero) {
             # MessageBox OK buttons carry control id 2; click the button itself.

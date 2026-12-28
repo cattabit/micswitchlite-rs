@@ -279,12 +279,12 @@ cargo clippy --all-targets -- -D warnings
 
 ## Testing
 
-- **Unit tests** — `cargo test` (84 tests): gesture parsing, action state
+- **Unit tests** — `cargo test` (85 tests): gesture parsing, action state
   machine, audio helpers, WAV parsing, sinc resampler, rasterizer invariants,
   config defaults/validation/portable paths, SHA-256 vectors, version
   comparison, URL parsing, icon container layout, updater helpers.
 - **Integration tests** — `scripts/integration-tests.ps1` drives the release
-  binary end to end on a real desktop (42 checks):
+  binary end to end on a real desktop (45 checks):
   - audio CLI roundtrips (mute/unmute/toggle/volume/play, state restored),
   - global hotkeys via `listen` + `inject` (click, push-to-mute hold,
     XButton, Pause),
@@ -326,12 +326,12 @@ Measured on the development machine (Windows 11, GNU toolchain), release build:
 
 | Metric | Value | Target |
 |---|---|---|
-| Executable size | 1,030,144 bytes (~1006 KiB) GNU build; 915,968 bytes (~895 KiB) CI MSVC build | ≤ 3 MiB gate (goal 1.5 MiB) |
+| Executable size | 1,027,072 bytes (~1003 KiB) GNU build; 915,968 bytes (~895 KiB) CI MSVC build (0.1.0) | ≤ 3 MiB gate (goal 1.5 MiB) |
 | Portable ZIP | 350,219 bytes | — |
 | `list input` start time | median 32.9 ms (first run after build ~120 ms incl. AV scan) | < 60 ms warm |
 | Tray app idle memory | 13.7 MiB working set / 2.4 MiB private | < 15 MiB |
-| Unit tests | 84 | — |
-| Integration checks | 42 | — |
+| Unit tests | 85 | — |
+| Integration checks | 45 | — |
 
 Size history by stage: 301 KB (MVP CLI) → 371 KB (+ hotkeys) → 409→425 KB
 (+ sounds, overlay) → 576 KB (+ tray app, settings, config, serde) →
