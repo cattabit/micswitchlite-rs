@@ -44,9 +44,10 @@ crate, a single ~1 MB executable, no runtime dependencies, no installer.
 | **Global hotkeys** | Low-level keyboard and mouse hooks (`WH_KEYBOARD_LL` + `WH_MOUSE_LL`): combinations like `Ctrl+Alt+M`, function keys, media keys, mouse buttons incl. XButton1/2; Click (toggle) and Hold (push-to-talk / push-to-mute / volume repeat) modes; key suppression; `ignore_modifiers`. |
 | **Hotkey capture** | Click a hotkey button in the settings window and press the combination — no typing needed (Esc cancels). |
 | **Notification sounds** | Synthesized tones (`beep:<hz>:<ms>`) or your own PCM / IEEE-float `.wav` files, played through WASAPI shared mode on the default or a selected output device, with per-playback volume. |
-| **Overlay** | Always-on-top layered window with per-pixel alpha, rasterized in code (no image assets): microphone glyph, red slash when muted, blinking green dot while live. Drag to move, resize from the bottom-right corner (24–300 px), double-click to lock click-through, opacity, visibility modes. |
+| **Overlay** | Always-on-top layered window with per-pixel alpha, rasterized in code (no image assets): microphone glyph, red slash when muted, blinking green dot while live. When the watched output volume or mute changes, a 2-second HUD (7-segment percentage digits, level bar, red slash on mute) replaces the microphone icon. Drag to move, resize from the bottom-right corner (24–300 px), double-click to lock click-through, opacity, visibility modes. |
 | **Tray application** | Tray icon with state tooltip and menu (Show main window / Mute-Unmute / Check for updates / Exit), raw-Win32 settings window with auto-apply, minimize-on-close, start-minimized. |
-| **Config** | JSON file with validation and atomic saves — in `%APPDATA%\MicSwitchLite\config.json` or next to the exe in [portable mode](#portable-mode). Changes made elsewhere (Windows sound settings, other tools) are detected within ~0.5 s and synced everywhere. |
+| **Config** | JSON file with validation and atomic saves — in `%APPDATA%\MicSwitchLite\config.json` or next to the exe in [portable mode](#portable-mode). Changes made elsewhere (Windows sound settings, other tools, device hot-plug) are delivered instantly through Core Audio COM callbacks (`IMMNotificationClient` + `IAudioEndpointVolumeCallback`, 2 s poll as a safety net) and synced everywhere. |
+| **File logging** | Opt-in JSON (`logging.enabled`): local-timestamped log next to the config (`micswitchlite.log`, rotated to `.log.old`) with hotkey, audio-event, tray and error records. |
 | **Autostart** | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` toggle in the settings window. |
 | **Single instance** | Named mutex; a second launch shows an "already running" notice. |
 | **Self-updater** | Own WinHTTP client against GitHub Releases: version check, SHA-256 verification (own implementation), in-place swap of the running exe, restart. Available in the tray menu and as `micswitchlite update`. |
@@ -120,7 +121,7 @@ micswitchlite listen --hotkey <gesture> [--hotkey <gesture>...]
                      [--overlay-opacity 0-100] [--overlay-locked]
 micswitchlite overlay [--pos X,Y] [--size PX] [--opacity 0-100] [--locked]
                       [--muted] [--visibility always|never|when-muted|when-unmuted]
-                      [--max-seconds N]
+                      [--hud <0-100>] [--max-seconds N]
 micswitchlite play <sound> [--device <id|name>] [--volume <0-100>]
 micswitchlite inject --key <gesture> [--hold-ms <ms>]
 micswitchlite capture [--max-seconds <N>]
@@ -138,7 +139,7 @@ micswitchlite --version | --help
 | `state` / `mute` / `unmute` / `toggle` / `volume` | Flow defaults to `input`. `--device` matches an exact endpoint id, a case-insensitive substring of the friendly name, or `all` (= every active endpoint). |
 | `play` | Play `beep:<freq_hz>[:<ms>]` or a `.wav` file; `--device`, `--volume`. |
 | `listen` | Installs global hooks and runs `--action` when a hotkey fires (hotkey testing / headless use). `--once` stops after the first press; `--max-seconds N` auto-exits. |
-| `overlay` | Shows the overlay standalone; `--max-seconds N` closes it. |
+| `overlay` | Shows the overlay standalone; `--hud <0-100>` previews the output-volume HUD; `--max-seconds N` closes it. |
 | `inject` | Sends synthetic input (`SendInput`) — used to test hotkeys end-to-end. |
 | `capture` | Waits for the next gesture and prints it (Esc cancels). |
 | `icon` | Writes the multi-size `.ico` asset from the internal rasterizer. |
@@ -214,6 +215,10 @@ C:\sounds\ding.wav                  PCM 8/16/24/32-bit or IEEE float 32/64-bit, 
   (24–300 px, square); double-click toggles click-through lock.
 - Options: enabled, opacity 10–100 %, size, lock, visibility
   `always` / `never` / `when-muted` / `when-unmuted`.
+- Output-volume HUD: a 2-second overlay card with the percentage, a level bar
+  and a red slash when the output is muted. It is driven by Core Audio
+  `OnNotify` events, so it also appears when the volume is changed from the
+  Windows volume flyout or another app.
 - A saved position on a disconnected monitor is ignored on start (the overlay
   falls back to its default top-right corner).
 - After sleep / resume the runtime re-applies its settings, rebuilding hooks
@@ -232,6 +237,9 @@ Full reference with every field and default:
 - Writes are atomic (temp file + rename).
 - The settings window edits this file live; you can also edit it by hand and
   restart the app.
+- File logging: set `"logging": { "enabled": true }` to write
+  `micswitchlite.log` next to the config file (rotates to `.log.old` at
+  `max_size_kb`, default 512).
 
 ## Self-updater
 
@@ -273,26 +281,28 @@ cargo clippy --all-targets -- -D warnings
   by `micswitchlite icon --out …`) and a `VERSIONINFO` resource kept in sync
   with `Cargo.toml`. GNU toolchains call `windres`; MSVC uses `rc.exe` through
   `embed-resource`.
-- Dependencies: only `windows 0.101` (raw Win32 bindings), `serde` /
-  `serde_json` (config). Everything else — SHA-256, WAV decoder, tone synth,
-  rasterizer, updater, HTTP — is implemented in this repository.
+- Dependencies: `windows 0.101` + `windows-core 0.101` (raw Win32 bindings and
+  the `#[implement]` COM macro), `serde` / `serde_json` (config). Everything
+  else — SHA-256, WAV decoder, tone synth, rasterizer, updater, HTTP, logging —
+  is implemented in this repository.
 
 ## Testing
 
-- **Unit tests** — `cargo test` (85 tests): gesture parsing, action state
+- **Unit tests** — `cargo test` (91 tests): gesture parsing, action state
   machine, audio helpers, WAV parsing, sinc resampler, rasterizer invariants,
   config defaults/validation/portable paths, SHA-256 vectors, version
   comparison, URL parsing, icon container layout, updater helpers.
 - **Integration tests** — `scripts/integration-tests.ps1` drives the release
-  binary end to end on a real desktop (45 checks):
+  binary end to end on a real desktop (50 checks):
   - audio CLI roundtrips (mute/unmute/toggle/volume/play, state restored),
   - global hotkeys via `listen` + `inject` (click, push-to-mute hold,
     XButton, Pause),
-  - overlay window geometry, muted pixel and clean shutdown,
+  - overlay window geometry, muted pixel, HUD `--hud` preview and clean shutdown,
   - tray application: settings window, hotkey toggling, checkbox sync from
     hotkeys and from external CLI changes, advanced hotkey capture (auto-enables
-    advanced hotkeys), tray menu toggle, minimize-on-close, tray Show, clean
-    exit, config persistence,
+    advanced hotkeys), tray menu toggle, output-volume hotkey, minimize-on-close,
+    tray Show, clean exit, config persistence, opt-in file logging, COM audio
+    events for external mute changes and the HUD event,
   - portable mode: title suffix, config created next to the exe, `%APPDATA%`
     untouched,
   - updater against a local HTTP feed (`--check`, `--install` with checksum,
@@ -326,26 +336,35 @@ Measured on the development machine (Windows 11, GNU toolchain), release build:
 
 | Metric | Value | Target |
 |---|---|---|
-| Executable size | 1,027,072 bytes (~1003 KiB) GNU build; 915,968 bytes (~895 KiB) CI MSVC build (0.1.0) | ≤ 3 MiB gate (goal 1.5 MiB) |
-| Portable ZIP | 350,219 bytes | — |
+| Executable size | 1,060,864 bytes (~1036 KiB) GNU build; 912,896 bytes (~892 KiB) CI MSVC build (0.1.1) | ≤ 3 MiB gate (goal 1.5 MiB) |
+| Portable ZIP | 363,050 bytes | — |
 | `list input` start time | median 32.9 ms (first run after build ~120 ms incl. AV scan) | < 60 ms warm |
 | Tray app idle memory | 13.7 MiB working set / 2.4 MiB private | < 15 MiB |
-| Unit tests | 85 | — |
-| Integration checks | 45 | — |
+| Unit tests | 91 | — |
+| Integration checks | 50 | — |
 
 Size history by stage: 301 KB (MVP CLI) → 371 KB (+ hotkeys) → 409→425 KB
 (+ sounds, overlay) → 576 KB (+ tray app, settings, config, serde) →
-1,030 KB (+ updater, WinHTTP, icon/version resources).
+1,030 KB (+ updater, WinHTTP, icon/version resources) → 1,036 KB (+ volume HUD,
+file logging, COM audio events).
 
 ## Roadmap
 
-- Output-volume HUD in the overlay (2 s after change)
+Planned UI / UX work (from user feedback):
+
+- Show the application version in the settings window title.
+- Use the default Windows UI font everywhere and drop bold text.
+- Replace `— Section —` labels with native Windows group boxes (`BS_GROUPBOX`).
+- Multi-language UI (English, Russian, Chinese, Spanish, French, German,
+  Portuguese, Japanese, Korean, Hindi, Arabic, Hebrew, Sanskrit, Turkish,
+  Italian, Vietnamese, Indonesian, Ukrainian) with a language selector and
+  right-to-left layout for Arabic and Hebrew.
+- Overlay size slider in 10 px steps.
+
+Later:
+
 - Custom icon files as an alternative to the rasterized glyph
-- File logging (opt-in)
-- COM `IMMNotificationClient` for instant external state changes / device
-  hot-plug (currently 500 ms polling)
-- Code signing via SignPath Foundation once the public GitHub repository is
-  established
+- Code signing via SignPath Foundation
 - Integration test pass on a clean Windows VM (VB-Cable loopback for audio)
 
 ## License

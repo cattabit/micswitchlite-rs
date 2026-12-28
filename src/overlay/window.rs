@@ -41,6 +41,9 @@ const WINDOW_TITLE: PCWSTR = w!("MicSwitchLite Overlay");
 
 const TIMER_BLINK: usize = 1;
 const TIMER_PERIOD_MS: u32 = 500;
+const TIMER_HUD: usize = 2;
+/// How long the output-volume HUD stays on screen after a change.
+pub const HUD_DURATION_MS: u32 = 2000;
 
 const MSG_BASE: u32 = 0x8000;
 const MSG_SET_MUTED: u32 = MSG_BASE + 1;
@@ -51,6 +54,7 @@ const MSG_SET_SIZE: u32 = MSG_BASE + 5;
 const MSG_SET_POS: u32 = MSG_BASE + 6;
 const MSG_SHUTDOWN: u32 = MSG_BASE + 7;
 const MSG_RAISE: u32 = MSG_BASE + 8;
+const MSG_SHOW_HUD: u32 = MSG_BASE + 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -119,6 +123,12 @@ struct Drag {
     start_width: i32,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct HudState {
+    percent: u8,
+    muted: bool,
+}
+
 struct OverlayState {
     hwnd: HWND,
     size: u32,
@@ -129,6 +139,8 @@ struct OverlayState {
     visibility: VisibilityMode,
     drag: Option<Drag>,
     locked_shared: Arc<AtomicBool>,
+    /// Temporary output-volume HUD; while set it overrides the mic icon.
+    hud: Option<HudState>,
 }
 
 /// Handle to the overlay thread.
@@ -214,6 +226,14 @@ impl OverlayHandle {
     /// Re-asserts topmost z-order (e.g. after sleep/resume or a fullscreen app).
     pub fn raise(&self) {
         self.post(MSG_RAISE, 0, 0);
+    }
+
+    /// Shows the output-volume HUD for `HUD_DURATION_MS` (overrides the mic
+    /// icon temporarily and is shown even when the overlay visibility is
+    /// hidden).
+    pub fn show_hud(&self, percent: u8, muted: bool) {
+        let wparam = (percent.min(100) as usize) | ((muted as usize) << 8);
+        self.post(MSG_SHOW_HUD, wparam, 0);
     }
 
     pub fn stop(&mut self) {
@@ -309,6 +329,7 @@ fn create_and_run(
             visibility: options.visibility,
             drag: None,
             locked_shared: locked,
+            hud: None,
         });
         let state_ptr = Box::into_raw(state);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
@@ -341,6 +362,9 @@ fn create_and_run(
 }
 
 fn effective_visible(state: &OverlayState) -> bool {
+    if state.hud.is_some() {
+        return true;
+    }
     match state.visibility {
         VisibilityMode::Always => true,
         VisibilityMode::Never => false,
@@ -455,7 +479,10 @@ fn end_drag(state: &mut OverlayState) {
 
 fn paint(state: &OverlayState) -> Result<(), String> {
     let size = state.size;
-    let pixels = raster::render(size, state.muted, state.blink_on, !state.locked);
+    let pixels = match state.hud {
+        Some(hud) => raster::render_hud(size, hud.percent, hud.muted),
+        None => raster::render(size, state.muted, state.blink_on, !state.locked),
+    };
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -552,9 +579,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TIMER => {
             if wparam.0 == TIMER_BLINK {
                 state.blink_on = !state.blink_on;
-                if !state.muted && is_visible(state) {
+                if !state.muted && is_visible(state) && state.hud.is_none() {
                     let _ = paint(state);
                 }
+            } else if wparam.0 == TIMER_HUD {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_HUD);
+                }
+                state.hud = None;
+                apply_visibility(state);
+                let _ = paint(state);
             }
             LRESULT(0)
         }
@@ -643,6 +677,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             };
             LRESULT(0)
         }
+        MSG_SHOW_HUD => {
+            let percent = ((wparam.0 & 0xFF) as u8).min(100);
+            let muted = (wparam.0 >> 8) & 1 != 0;
+            state.hud = Some(HudState { percent, muted });
+            unsafe {
+                // SetTimer with an existing id restarts the countdown.
+                let _ = SetTimer(Some(hwnd), TIMER_HUD, HUD_DURATION_MS, None);
+            }
+            apply_visibility(state);
+            let _ = paint(state);
+            LRESULT(0)
+        }
         MSG_SHUTDOWN => {
             let _ = unsafe { DestroyWindow(hwnd) };
             LRESULT(0)
@@ -650,6 +696,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_DESTROY => {
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_BLINK);
+                let _ = KillTimer(Some(hwnd), TIMER_HUD);
                 PostQuitMessage(0);
             }
             LRESULT(0)

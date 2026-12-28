@@ -32,8 +32,10 @@ use windows::core::{PCWSTR, w};
 
 use crate::action::{Action, ActionRunner};
 use crate::audio::{self, Flow};
-use crate::config::{Config, HotkeyCfg, MuteMode};
+use crate::audio_events::{AudioEvent, AudioWatch, WatchSpec};
+use crate::config::{Config, HotkeyCfg, LoggingConfig, MuteMode};
 use crate::hotkey::{self, HotkeyDef, HotkeyEvent, HotkeyHandle, HotkeyMode, HotkeyState};
+use crate::log;
 use crate::overlay::{OverlayHandle, OverlayOptions, position_on_screen};
 use crate::settings::{self, MSG_SETTINGS_DESTROYED, MSG_SETTINGS_STATE, SettingsContext};
 use crate::sound::{Notifier, SoundSpec};
@@ -181,8 +183,19 @@ enum RtMsg {
     Hotkey(HotkeyEvent),
     Apply,
     External(bool),
+    Audio(AudioEvent),
     ToggleMute,
     Quit,
+}
+
+/// Log file location: explicit config path, otherwise next to the config file.
+fn resolve_log_path(config_path: &std::path::Path, logging: &LoggingConfig) -> PathBuf {
+    let custom = logging.file.trim();
+    if custom.is_empty() {
+        log::default_path(config_path)
+    } else {
+        PathBuf::from(custom)
+    }
 }
 
 struct ActiveHotkeys {
@@ -264,8 +277,14 @@ unsafe extern "system" fn tray_proc(
             match id {
                 CMD_SHOW => show_settings_window(),
                 CMD_TOGGLE_MUTE => send_rt(RtMsg::ToggleMute),
-                CMD_CHECK_UPDATE => spawn_update_check(hwnd),
-                CMD_EXIT => request_exit(hwnd),
+                CMD_CHECK_UPDATE => {
+                    log::info("tray: check for updates");
+                    spawn_update_check(hwnd);
+                }
+                CMD_EXIT => {
+                    log::info("tray: exit");
+                    request_exit(hwnd);
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -383,6 +402,7 @@ fn show_settings_window() {
         }
         if let Err(e) = cfg.save(&apply_path) {
             eprintln!("config save failed: {e}");
+            log::error(&format!("config save failed: {e}"));
         }
         let _ = apply_tx.send(RtMsg::Apply);
     });
@@ -452,12 +472,14 @@ struct Runtime {
     rx: Receiver<RtMsg>,
     tx: Sender<RtMsg>,
     config: Arc<Mutex<Config>>,
+    config_path: PathBuf,
     ui_hwnd: isize,
     hooks: Option<ActiveHotkeys>,
     runners: HashMap<u32, ActionRunner>,
     overlay: Option<OverlayHandle>,
     notifier: Option<Notifier>,
     notify_specs: Option<(SoundSpec, SoundSpec)>,
+    audio_watch: Option<AudioWatch>,
     last_mic: Option<bool>,
 }
 
@@ -466,18 +488,25 @@ impl Runtime {
         rx: Receiver<RtMsg>,
         tx: Sender<RtMsg>,
         config: Arc<Mutex<Config>>,
+        config_path: PathBuf,
         ui_hwnd: isize,
     ) -> Self {
+        let watch_tx = tx.clone();
+        let audio_watch = AudioWatch::start(move |event| {
+            let _ = watch_tx.send(RtMsg::Audio(event));
+        });
         Self {
             rx,
             tx,
             config,
+            config_path,
             ui_hwnd,
             hooks: None,
             runners: HashMap::new(),
             overlay: None,
             notifier: None,
             notify_specs: None,
+            audio_watch: Some(audio_watch),
             last_mic: None,
         }
     }
@@ -554,6 +583,28 @@ impl Runtime {
 
     fn apply_config(&mut self) {
         let cfg = self.config.lock().unwrap().clone();
+
+        // Logging follows the config too (enabling at runtime opens the file).
+        let log_path = resolve_log_path(&self.config_path, &cfg.logging);
+        log::configure(
+            cfg.logging.enabled,
+            &log_path,
+            cfg.logging.max_size_kb as u64 * 1024,
+        );
+        log::info(&format!(
+            "config applied: microphone=\"{}\" mute_mode={:?} initial={} hotkey=\"{}\" advanced={} output_control={} notifications={}({}%) overlay={} size={} logging={}",
+            cfg.microphone,
+            cfg.mute_mode,
+            cfg.initial_state,
+            cfg.hotkey.key,
+            cfg.advanced_hotkeys_enabled,
+            cfg.output_control.enabled,
+            cfg.notifications.enabled,
+            cfg.notifications.volume,
+            cfg.overlay.enabled,
+            cfg.overlay.size,
+            cfg.logging.enabled
+        ));
 
         // Drop previous hooks/runners first.
         self.hooks = None;
@@ -637,7 +688,10 @@ impl Runtime {
                         .ok();
                     self.hooks = Some(ActiveHotkeys { handle, forwarder });
                 }
-                Err(e) => eprintln!("hotkey hooks failed: {e}"),
+                Err(e) => {
+                    eprintln!("hotkey hooks failed: {e}");
+                    log::error(&format!("hotkey hooks failed: {e}"));
+                }
             }
         }
 
@@ -671,7 +725,10 @@ impl Runtime {
                     visibility,
                 }) {
                     Ok(handle) => self.overlay = Some(handle),
-                    Err(e) => eprintln!("overlay failed: {e}"),
+                    Err(e) => {
+                        eprintln!("overlay failed: {e}");
+                        log::error(&format!("overlay failed: {e}"));
+                    }
                 }
             }
         } else if let Some(mut handle) = self.overlay.take() {
@@ -697,6 +754,14 @@ impl Runtime {
             self.notifier = None;
             self.notify_specs = None;
         }
+
+        // Event-driven audio watcher follows the configured endpoints.
+        if let Some(watch) = &self.audio_watch {
+            watch.resubscribe(WatchSpec {
+                input: mic_spec.clone(),
+                output: cfg.output_control.device.clone(),
+            });
+        }
     }
 
     fn on_event(&mut self, event: HotkeyEvent) {
@@ -709,6 +774,10 @@ impl Runtime {
         };
         match result {
             Ok(report) => {
+                log::info(&format!(
+                    "hotkey id={} pressed={} -> {}",
+                    event.id, pressed, report.line
+                ));
                 if let Some(muted) = report.mic_muted {
                     if self.last_mic != Some(muted) {
                         self.apply_mic_state(muted, true);
@@ -717,7 +786,50 @@ impl Runtime {
                     }
                 }
             }
-            Err(e) => eprintln!("action error: {e}"),
+            Err(e) => {
+                eprintln!("action error: {e}");
+                log::error(&format!("action error (hotkey id={}): {e}", event.id));
+            }
+        }
+    }
+
+    /// Handles COM audio events: external mute changes, output volume changes
+    /// (drives the overlay HUD) and device topology changes (re-subscribes).
+    fn on_audio_event(&mut self, event: AudioEvent) {
+        match event {
+            AudioEvent::InputMute(muted) => {
+                if self.last_mic != Some(muted) {
+                    log::info(&format!("audio event: input mute -> muted={muted}"));
+                    self.apply_mic_state(muted, true);
+                }
+            }
+            AudioEvent::OutputVolume { percent, muted } => {
+                log::info(&format!(
+                    "audio event: output volume -> {percent}% muted={muted}"
+                ));
+                if let Some(overlay) = &self.overlay {
+                    overlay.show_hud(percent, muted);
+                }
+            }
+            AudioEvent::DevicesChanged(reason) => {
+                log::info(&format!(
+                    "audio event: devices changed ({reason}); re-syncing"
+                ));
+                let cfg = self.config.lock().unwrap().clone();
+                if let Some(watch) = &self.audio_watch {
+                    watch.resubscribe(WatchSpec {
+                        input: cfg.microphone.clone(),
+                        output: cfg.output_control.device.clone(),
+                    });
+                }
+                if let Ok(ep) = audio::state_any(Flow::Input, &cfg.microphone) {
+                    if let Some(muted) = ep.muted {
+                        if self.last_mic != Some(muted) {
+                            self.apply_mic_state(muted, true);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -753,8 +865,12 @@ impl Runtime {
             match message {
                 RtMsg::Hotkey(event) => self.on_event(event),
                 RtMsg::Apply => self.apply_config(),
+                RtMsg::Audio(event) => self.on_audio_event(event),
                 RtMsg::External(muted) => {
                     if self.last_mic != Some(muted) {
+                        log::info(&format!(
+                            "external microphone change (fallback poll): muted={muted}"
+                        ));
                         self.apply_mic_state(muted, true);
                     }
                 }
@@ -762,17 +878,23 @@ impl Runtime {
                     let spec = self.config.lock().unwrap().microphone.clone();
                     match audio::toggle_mute_any(Flow::Input, &spec) {
                         Ok(ep) => {
+                            log::info(&format!("tray toggle: {}", ep.describe()));
                             if let Some(muted) = ep.muted {
                                 self.apply_mic_state(muted, true);
                             }
                         }
-                        Err(e) => eprintln!("toggle failed: {e}"),
+                        Err(e) => {
+                            eprintln!("toggle failed: {e}");
+                            log::error(&format!("tray toggle failed: {e}"));
+                        }
                     }
                 }
                 RtMsg::Quit => break,
             }
         }
+        log::info("runtime stopping");
         self.hooks = None;
+        self.audio_watch = None;
         if let Some(mut overlay) = self.overlay.take() {
             overlay.stop();
         }
@@ -794,7 +916,8 @@ fn watcher_loop(config: Arc<Mutex<Config>>, tx: Sender<RtMsg>) {
                 }
             }
         }
-        thread::sleep(Duration::from_millis(500));
+        // Safety-net poll: COM callbacks are the primary (instant) source now.
+        thread::sleep(Duration::from_millis(2000));
     }
 }
 
@@ -879,6 +1002,22 @@ pub fn run(options: AppOptions) -> Result<(), String> {
     if !config_path.exists() {
         let _ = config.save(&config_path);
     }
+    {
+        let logging = config.logging.clone();
+        let log_path = resolve_log_path(&config_path, &logging);
+        log::configure(
+            logging.enabled,
+            &log_path,
+            logging.max_size_kb as u64 * 1024,
+        );
+        log::info(&format!(
+            "app started: version {} config={} log={} portable={}",
+            env!("CARGO_PKG_VERSION"),
+            config_path.display(),
+            log_path.display(),
+            crate::config::is_portable()
+        ));
+    }
     let config = Arc::new(Mutex::new(config));
 
     let icon_live = tray::make_icon(32, false).map_err(|e| format!("icon: {e}"))?;
@@ -911,6 +1050,7 @@ pub fn run(options: AppOptions) -> Result<(), String> {
         rt_rx,
         rt_tx.clone(),
         Arc::clone(&config),
+        config_path.clone(),
         tray_hwnd.0 as isize,
     );
     let rt_thread = thread::Builder::new()

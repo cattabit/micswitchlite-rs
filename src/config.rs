@@ -129,6 +129,26 @@ pub struct OutputControlConfig {
     pub volume_down: HotkeyCfg,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct LoggingConfig {
+    pub enabled: bool,
+    /// Log file path; empty = next to the config file (`micswitchlite.log`).
+    pub file: String,
+    /// Rotate to `<file>.old` once the file exceeds this size (KiB).
+    pub max_size_kb: u32,
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            file: String::new(),
+            max_size_kb: 512,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 #[serde(default)]
 pub struct ExtraHotkeysConfig {
@@ -155,6 +175,7 @@ pub struct Config {
     pub output_control: OutputControlConfig,
     pub notifications: NotificationsConfig,
     pub overlay: OverlayConfig,
+    pub logging: LoggingConfig,
     pub start_minimized: bool,
     pub minimize_on_close: bool,
     pub run_at_login: bool,
@@ -178,6 +199,7 @@ impl Default for Config {
             output_control: OutputControlConfig::default(),
             notifications: NotificationsConfig::default(),
             overlay: OverlayConfig::default(),
+            logging: LoggingConfig::default(),
             start_minimized: false,
             minimize_on_close: true,
             run_at_login: false,
@@ -310,6 +332,9 @@ impl Config {
         if VisibilityMode::parse(&self.overlay.visibility).is_none() {
             return Err(format!("overlay.visibility: `{}`", self.overlay.visibility));
         }
+        if !(16..=65536).contains(&self.logging.max_size_kb) {
+            return Err("logging.max_size_kb out of range 16-65536".into());
+        }
         Ok(())
     }
 }
@@ -356,6 +381,9 @@ mod tests {
         config.overlay.opacity = 80;
         config.overlay.locked = true;
         config.overlay.visibility = "when-muted".into();
+        config.logging.enabled = true;
+        config.logging.file = "C:/tmp/msl.log".into();
+        config.logging.max_size_kb = 128;
         config.start_minimized = true;
         config.run_at_login = true;
 
@@ -426,6 +454,12 @@ mod tests {
         let mut c = Config::default();
         c.initial_state = "maybe".into();
         assert!(c.validate().is_err());
+
+        let mut c = Config::default();
+        c.logging.max_size_kb = 4;
+        assert!(c.validate().is_err());
+        assert!(!Config::default().logging.enabled);
+        assert_eq!(Config::default().logging.max_size_kb, 512);
 
         // empty sound = silent notification is allowed
         let mut c = Config::default();

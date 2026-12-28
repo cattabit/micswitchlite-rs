@@ -3,6 +3,46 @@
 All notable changes to MicSwitchLite are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] — 2026-12-29
+
+### Added
+
+- **Output-volume HUD in the overlay.** Any change of the watched output
+  endpoint (output hotkeys, Windows volume flyout, other apps) shows a 2-second
+  HUD in the overlay: 7-segment percentage digits, a level bar and a red slash
+  with red digits while the output is muted. The overlay window is shown
+  temporarily for the HUD even when its visibility mode is `never` /
+  `when-muted` / `when-unmuted`; afterwards the microphone icon returns.
+  `micswitchlite overlay --hud <0-100>` previews the HUD from the CLI.
+- **Event-driven audio state (COM).** `IMMNotificationClient` (device
+  added / removed / state / default changes) and `IAudioEndpointVolumeCallback`
+  on the watched microphone and output endpoints replace the 500 ms poll as
+  the primary source of external mute / volume / device changes; the poll
+  remains only as a 2 s safety net. Adds the `windows-core` dependency for the
+  `#[implement]` COM interface macros.
+- **Opt-in file logging.** New `logging` config section (`enabled`, `file`,
+  `max_size_kb` = 512): local timestamps, rotation to `<file>.log.old`, default
+  file `micswitchlite.log` next to the config. Logs app start, every applied
+  config, hotkey actions and their results, tray commands, external and
+  audio-event driven changes, notification failures and errors.
+
+### Changed
+
+- `ComApartment` tolerates threads already initialized in MTA (used by the
+  audio-events worker).
+- Fallback state poll lowered from 2 Hz to 0.5 Hz (events are instant now).
+- Overlay message API gained `show_hud(percent, muted)`.
+
+### Tests
+
+- 91 unit tests (+6: HUD rasterizer, file logging, logging config, audio
+  events) and 50 integration checks (+5: `--hud` preview, log file written on
+  start, COM mute events for external changes, output volume hotkey, HUD event
+  logged). Local GNU build: exe 1,060,864 bytes (~1036 KiB), portable ZIP
+  363,050 bytes.
+
+[0.2.0]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.2.0
+
 ## [0.1.1] — 2026-12-28
 
 ### Fixed

@@ -311,6 +311,20 @@ try {
         Start-Sleep -Milliseconds 300
         Check "overlay closes on timeout" ([It]::FindClass("MicSwitchLiteOverlay") -eq [IntPtr]::Zero)
         Stop-Bg $p
+
+        $log = Join-Path $tmp "overlay_hud"
+        $p = StartBg $exe @("overlay", "--pos", "200,200", "--size", "120", "--hud", "50", "--max-seconds", "3") $log
+        $h = [IntPtr]::Zero
+        $deadline = (Get-Date).AddMilliseconds(6000)
+        while ((Get-Date) -lt $deadline) {
+            $h = [It]::FindClass("MicSwitchLiteOverlay")
+            if ($h -ne [IntPtr]::Zero) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        $out = Read-BgLog $log
+        Check "overlay HUD preview starts (--hud)" ($h -ne [IntPtr]::Zero -and $out -match 'hud=50%') $out
+        $null = $p.WaitForExit(6000)
+        Stop-Bg $p
     }
 
     # ---------------------------------------------------------------- tray app
@@ -329,6 +343,8 @@ try {
             advanced_hotkeys_enabled = $false
             notifications            = @{ enabled = $false }
             overlay                  = @{ enabled = $true; x = 260; y = 160; size = 100; opacity = 100; locked = $false; visibility = "always" }
+            output_control           = @{ enabled = $true; device = ""; volume_up = @{ key = "Ctrl+Alt+Shift+F8" }; volume_down = @{ key = "Ctrl+Alt+Shift+F9" } }
+            logging                  = @{ enabled = $true; file = ""; max_size_kb = 256 }
             start_minimized          = $false
             minimize_on_close        = $true
             run_at_login             = $false
@@ -348,6 +364,10 @@ try {
         Check "settings window opened" ($sw -ne [IntPtr]::Zero -and [It]::IsWindowVisible($sw))
         Check "tray window exists" ($tray -ne [IntPtr]::Zero)
         Check "overlay created by app" ([It]::FindClass("MicSwitchLiteOverlay") -ne [IntPtr]::Zero)
+
+        $logPath = Join-Path $tmp "micswitchlite.log"
+        $logText = if (Test-Path $logPath) { Get-Content $logPath -Raw } else { "" }
+        Check "opt-in file logging writes app start" ($logText -match 'app started: version' -and $logText -match 'config applied') ("log length=" + $logText.Length)
 
         $afterHotkey = InjectUntilMuted "Ctrl+Alt+Shift+F11" $true
         Check "app hotkey toggles mic" $afterHotkey
@@ -371,6 +391,8 @@ try {
         $deadline = (Get-Date).AddMilliseconds(3000)
         while ((Get-Date) -lt $deadline) { if ((CheckboxState $sw 102) -eq 0) { $box = 0; break }; Start-Sleep -Milliseconds 100 }
         Check "external CLI unmute syncs into settings" ($box -eq 0)
+        $logText = if (Test-Path $logPath) { Get-Content $logPath -Raw } else { "" }
+        Check "COM audio events fire for external mute and unmute" ($logText -match 'audio event: input mute -> muted=true' -and $logText -match 'audio event: input mute -> muted=false')
 
         # Assign an advanced slot via the settings capture button (Toggle = 140):
         # it must auto-enable advanced hotkeys and then work. Retry because on a
@@ -424,6 +446,27 @@ try {
         $deadline = (Get-Date).AddMilliseconds(2500)
         while ((Get-Date) -lt $deadline) { $s = GetState; if ($s -and $s.Muted -eq $false) { $live = $true; break }; Start-Sleep -Milliseconds 70 }
         Check "tray menu toggle unmutes" $live
+
+        $outBefore = GetState "output"
+        if ($outBefore -and $outBefore.Volume -ne $null) {
+            $v0 = $outBefore.Volume
+            $null = Run $exe @("inject", "--key", "Ctrl+Alt+Shift+F8", "--hold-ms", "120") 5000
+            $changed = $false
+            $v1 = $v0
+            $deadline = (Get-Date).AddMilliseconds(1800)
+            while ((Get-Date) -lt $deadline) {
+                $s = GetState "output"
+                if ($s -and $s.Volume -ne $null -and [math]::Abs($s.Volume - $v0) -ge 0.9) { $v1 = $s.Volume; $changed = $true; break }
+                Start-Sleep -Milliseconds 80
+            }
+            Check "output volume hotkey changes render endpoint" $changed ("before=$v0 after=$v1")
+            Start-Sleep -Milliseconds 300
+            $logText = if (Test-Path $logPath) { Get-Content $logPath -Raw } else { "" }
+            Check "output volume HUD event logged" ($logText -match 'audio event: output volume -> \d+%')
+            $null = Run $exe @("volume", "$([int][math]::Round($v0))", "output") 6000
+        } else {
+            Skip "output hotkey checks" "no active output endpoint"
+        }
 
         $close = [It]::GetDlgItem($sw, 190)
         [void][It]::SendMessageW($close, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) # BM_CLICK Close

@@ -1,11 +1,13 @@
 mod action;
 mod app;
 mod audio;
+mod audio_events;
 mod autostart;
 mod config;
 mod hotkey;
 mod icon;
 mod inject;
+mod log;
 mod overlay;
 mod settings;
 mod sound;
@@ -43,7 +45,7 @@ USAGE:
                          [--overlay-opacity 0-100] [--overlay-locked]
     micswitchlite overlay [--pos X,Y] [--size PX] [--opacity 0-100] [--locked]
                           [--muted] [--visibility always|never|when-muted|when-unmuted]
-                          [--max-seconds N]
+                          [--hud <0-100>] [--max-seconds N]
     micswitchlite inject --key <gesture> [--hold-ms <ms>]
     micswitchlite capture [--max-seconds <N>]
     micswitchlite icon --out <path> [--muted]
@@ -154,6 +156,8 @@ struct OverlayCliOptions {
     locked: bool,
     muted: bool,
     visibility: OverlayVisibility,
+    /// Preview the output-volume HUD at this percentage.
+    hud: Option<u8>,
 }
 
 impl OverlayCliOptions {
@@ -162,8 +166,12 @@ impl OverlayCliOptions {
             Some((x, y)) => format!("{x},{y}"),
             None => "default top-right".to_string(),
         };
+        let hud = match self.hud {
+            Some(percent) => format!(", hud={percent}%"),
+            None => String::new(),
+        };
         format!(
-            "{}px at {pos}, opacity={}, locked={}, muted={}, visibility={}",
+            "{}px at {pos}, opacity={}, locked={}, muted={}, visibility={}{hud}",
             self.size,
             self.opacity,
             self.locked,
@@ -261,6 +269,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     let mut overlay_locked = false;
     let mut overlay_muted = false;
     let mut overlay_visibility: Option<OverlayVisibility> = None;
+    let mut overlay_hud: Option<u8> = None;
     let mut overlay_flag = false;
     let mut overlay_listen_pos: Option<(i32, i32)> = None;
     let mut overlay_listen_size: Option<u32> = None;
@@ -401,6 +410,11 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                 overlay_listen_opacity = parse_volume_percent(value, "--overlay-opacity")?;
             }
             "--overlay-locked" => overlay_listen_locked = true,
+            "--hud" => {
+                i += 1;
+                let value = argv.get(i).ok_or("--hud requires a value 0-100")?;
+                overlay_hud = Some((parse_volume_percent(value, "--hud")? * 100.0).round() as u8);
+            }
             "--check" => {}
             "--install" => update_install = true,
             "--force" => update_force = true,
@@ -521,6 +535,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                     locked: overlay_listen_locked,
                     muted: false,
                     visibility: OverlayVisibility::Always,
+                    hud: None,
                 })
             } else {
                 None
@@ -548,6 +563,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                 locked: overlay_locked,
                 muted: overlay_muted,
                 visibility: overlay_visibility.unwrap_or(OverlayVisibility::Always),
+                hud: overlay_hud,
             },
             max_seconds,
         },
@@ -776,6 +792,9 @@ fn run_overlay(options: OverlayCliOptions, max_seconds: Option<u64>) -> Result<(
         options.describe(),
         overlay.hwnd()
     );
+    if let Some(percent) = options.hud {
+        overlay.show_hud(percent, options.muted);
+    }
     match max_seconds {
         Some(seconds) => std::thread::sleep(Duration::from_secs(seconds)),
         None => loop {

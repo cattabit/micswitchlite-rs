@@ -16,15 +16,17 @@ assets.
 | `src/tray.rs` | `Shell_NotifyIcon` wrapper, tray icon generated from the rasterizer (`CreateIconIndirect`), popup menu. |
 | `src/config.rs` | JSON config model, defaults, validation, atomic save, portable-mode path resolution. |
 | `src/autostart.rs` | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` toggle. |
-| `src/audio.rs` | Core Audio: endpoint enumeration, mute / volume get-set, device-spec resolution, `all` aggregation, volume repeat helper. COM initialized per call (STA). |
+| `src/audio.rs` | Core Audio: endpoint enumeration, mute / volume get-set, device-spec resolution, `all` aggregation, volume repeat helper. COM initialized per call (STA, tolerates an already-initialized MTA thread). |
+| `src/audio_events.rs` | Event-driven watcher on a dedicated MTA thread: `IMMNotificationClient` (device topology) + `IAudioEndpointVolumeCallback` (mute/volume on the watched input and output endpoints); forwards `AudioEvent`s to the runtime. |
+| `src/log.rs` | Opt-in file logger: local-time timestamps (`GetLocalTime`), size-based rotation, thread-safe, silent no-op until configured. |
 | `src/action.rs` | Action definitions (mic/output actions, click vs hold), `ActionRunner` state machine, volume hold thread, `ActionReport`. |
 | `src/inject.rs` | `SendInput` synthetic input (keyboard, mouse buttons, XButtons). |
 | `src/hotkey/gesture.rs` | Gesture parser / key names, modifier bits, display formatting. |
 | `src/hotkey/engine.rs` | Pure gesture matching engine: per-gesture state, Click/Hold edges, auto-repeat filtering, suppression decisions. |
 | `src/hotkey/hook.rs` | `WH_KEYBOARD_LL` / `WH_MOUSE_LL` hook thread with its own message loop; delivers `HotkeyEvent`s through a channel. |
 | `src/hotkey/capture.rs` | One-shot gesture capture for the settings window (temporary hooks, modifier tracking from the hook stream, Esc cancel, timeout). |
-| `src/overlay/raster.rs` | SDF rasterizer producing premultiplied BGRA pixels (mic glyph, red slash, blinking dot, resize grip). |
-| `src/overlay/window.rs` | Layered topmost overlay window thread: `UpdateLayeredWindow`, drag/resize/lock, visibility modes, blink timer, message API (`set_muted`, `set_size`, `set_position`, `raise`, ...). |
+| `src/overlay/raster.rs` | SDF rasterizer producing premultiplied BGRA pixels (mic glyph, red slash, blinking dot, resize grip) and the output-volume HUD (7-segment digits, level bar, mute slash). |
+| `src/overlay/window.rs` | Layered topmost overlay window thread: `UpdateLayeredWindow`, drag/resize/lock, visibility modes, blink timer, temporary 2 s HUD timer, message API (`set_muted`, `set_size`, `set_position`, `raise`, `show_hud`, ...). |
 | `src/sound/synth.rs` | Tone generator (`beep:<hz>:<ms>`). |
 | `src/sound/wav.rs` | WAV decoder (PCM 8/16/24/32, float 32/64, EXTENSIBLE) + resampler/channel mapper. |
 | `src/sound/player.rs` | WASAPI shared-mode playback to a chosen/default render endpoint. |
@@ -49,9 +51,11 @@ UI thread                          Runtime thread                 Hook thread
 └───────────────────────┘         └──────────┬──────────┘
         ▲                                    │ commands (PostMessage)
         │ PostMessage WM_APP_MIC_STATE       ▼
-        │                          Overlay thread (layered window + timer)
+        │                          Overlay thread (layered window + timers: blink, 2 s HUD)
         │                          Notifier worker (WASAPI playback)
-        │                          Watcher thread (state poll every 500 ms)
+        │                          Audio-events thread (MTA: IMMNotificationClient +
+        │                            IAudioEndpointVolumeCallback → RtMsg::Audio)
+        │                          Watcher thread (2 s fallback state poll)
         │                          Update workers (check / download, transient)
         │                          Capture thread (settings hotkey capture, transient)
 ```
@@ -62,11 +66,20 @@ UI thread                          Runtime thread                 Hook thread
   and forwards matched events over a channel. Callbacks stay minimal (match +
   send / suppress).
 - **Runtime thread** receives `RtMsg` values: `Hotkey`, `Apply` (re-read
-  config, rebuild hooks and runners, update overlay / notifier), `External`
-  (state change noticed by the watcher), `ToggleMute` (tray menu), `Quit`.
-- **Watcher thread** polls the microphone state every 500 ms and posts
-  `External` only on change, which keeps tray tooltip, settings checkbox and
-  overlay in sync with changes made by Windows sound settings or other tools.
+  config, rebuild hooks and runners, update overlay / notifier, re-subscribe
+  the audio watcher), `Audio` (COM events: external mute, output volume/mute,
+  device topology), `External` (change noticed by the fallback poll),
+  `ToggleMute` (tray menu), `Quit`. Re-subscribing with unchanged endpoints
+  is a no-op, so slider-drag apply storms do not churn COM registrations.
+- **Audio-events thread** runs an MTA COM apartment, registers an
+  `IMMNotificationClient` once and an `IAudioEndpointVolumeCallback` per watched
+  endpoint (input per `microphone`, output per `output_control.device`).
+  Callbacks arrive on COM threads and only forward an `AudioEvent` into the
+  runtime channel. `OutputVolume` events drive the overlay HUD
+  (`OverlayHandle::show_hud`, 2 s timer); `InputMute` events sync external mute
+  changes; `DevicesChanged` re-subscribes and re-reads the state.
+- **Watcher thread** stays as a 2 s safety-net poll of the microphone state and
+  posts `External` only on change.
 - **Overlay thread** owns the layered window and its blink timer; all external
   updates arrive as `PostMessageW` commands.
 - **Notifier worker** coalesces notifications (newest wins) and plays via
@@ -137,8 +150,11 @@ key press → hook thread matches gesture → suppresses key (optional)
   overlay position ignored when its monitor is gone).
 - The settings window uses fixed pixel coordinates (designed at 96 DPI);
   overlay size/position are user-controlled pixels.
-- `IMMNotificationClient` is not wired yet — external changes are picked up by
-  the 500 ms poll.
+
+- COM callbacks require the watcher thread to stay alive; it is an MTA thread
+  that only blocks on its command channel, so callbacks never need a message
+  pump. If registration fails the 2 s fallback poll still keeps state in sync
+  (and logs a warning).
 - Unsigned binary: SmartScreen "Run anyway" is expected until SignPath
   Foundation signing is set up after the public GitHub release.
 - No admin rights are requested; no UAC prompt.

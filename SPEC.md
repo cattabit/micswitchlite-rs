@@ -14,7 +14,7 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 | Language / UI | Rust + `windows` crate, raw Win32 (no GUI framework) |
 | Target metrics | exe <= 3 MB (goal 1.5 MB), idle RSS < 15 MB, start < 60 ms |
 | Architecture | single exe, no plugins/DI; UI thread (windows + hooks), audio thread (COM STA) |
-| Audio | Core Audio: `IMMDeviceEnumerator`, `IMMNotificationClient`, `IAudioEndpointVolume` |
+| Audio | Core Audio: `IMMDeviceEnumerator`, `IMMNotificationClient` + `IAudioEndpointVolumeCallback` (event-driven, 2 s fallback poll), `IAudioEndpointVolume` |
 | Mute modes | ToggleMute, PushToTalk, PushToMute; initial state Any/Mute/Unmute |
 | Hotkeys | Low-level hooks `WH_KEYBOARD_LL` + `WH_MOUSE_LL`; Click (toggle) and Hold; suppress; ignore modifiers; XButton1/2; separate hotkeys per action (main set + output set) |
 | Notifications | WAV only (own tones synthesized in-project, custom files allowed); playback via WASAPI shared mode on selected `IMMDevice`; per-playback volume by sample scaling; no MP3 |
@@ -25,8 +25,9 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 | Autostart | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
 | Single instance | Named mutex |
 | Updater | Own WinHTTP updater against GitHub Releases (`latest/download/version.txt`, `latest/download/micswitchlite.exe.sha256`, `latest/download/micswitchlite.exe`; streaming SHA-256; running exe renamed to `micswitchlite.old.exe`, swapped in place, deleted next start; default feed `https://github.com/cattabit/micswitchlite-rs/releases/latest/download`, overridable via `--base`/`MICSWITCHLITE_UPDATE_BASE`) |
+| Logging | Opt-in file log (`logging` config section: `enabled`, `file`, `max_size_kb`; local timestamps, rotation `<file>.log.old`; default `micswitchlite.log` next to the config) |
 | Signing | None for v1; free path only — SignPath Foundation after public release; own SHA-256 in releases until then |
-| CI | GitHub Actions workflows in repo (`ci.yml` on push/PR: fmt, clippy, tests, package + size gate, smoke metrics; `release.yml`: v* tag or manual button -> GitHub Release assets incl. portable ZIP). Local integration script `scripts/integration-tests.ps1` (45 checks) runs on a real desktop; a clean Windows VM pass is still TODO |
+| CI | GitHub Actions workflows in repo (`ci.yml` on push/PR: fmt, clippy, tests, package + size gate, smoke metrics; `release.yml`: v* tag or manual button -> GitHub Release assets incl. portable ZIP). Local integration script `scripts/integration-tests.ps1` (50 checks) runs on a real desktop; a clean Windows VM pass is still TODO |
 | Repo name | `micswitchlite-rs` (Forgejo origin; GitHub mirror/public later) |
 | License | MIT (own code). No code, icons, sounds or docs copied from upstream; upstream is archived, unlicensed (all rights reserved), .NET 6 EOL |
 
@@ -34,24 +35,34 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 
 - [x] Core Audio: enumerate endpoints, mute/unmute/toggle, volume read/set (MVP CLI)
 - [x] "All microphones" virtual target (apply mute + volume to every active input; newly plugged devices are picked up by the next operation)
-- [ ] React to external state changes and device hot-plug (`IMMNotificationClient`, endpoint volume callback) — partial: 500 ms state polling syncs external mute changes; COM notification client for instant events / device hot-plug not wired yet
+- [x] React to external state changes and device hot-plug (`IMMNotificationClient`, endpoint volume callback) — event-driven via COM (`audio_events.rs`), 2 s poll kept as a safety net
 - [x] Output device control: mute/unmute/toggle + volume up/down while held (config + settings UI + runtime wiring done)
 - [x] Global hotkeys: toggle / push-to-talk / push-to-mute, suppress key, ignore modifiers, XButtons (engine + hooks done; CLI `listen`/`inject`)
 - [x] Separate hotkeys per action (toggle, mute, unmute, PTT, PTM, output actions) at engine level; "advanced hotkeys" toggle and list UI pending
 - [x] WAV notifications on mute/unmute, built-in tones, custom file, volume, output device selector (core done: synth/WAV/WASAPI/Notifier + CLI `play` and `--notify*`; the "play" button and settings UI come with the window)
 - [x] Overlay window: icon by state, blinking live indicator, opacity, move/resize, lock (click-through), visibility modes (own SDF-rasterized glyph, no GIF; custom icon files / reset position pending the settings stage)
-- [ ] Output volume HUD in overlay for 2 s after change
+- [x] Output volume HUD in overlay for 2 s after change (7-segment digits + level bar + red slash on mute; driven by `IAudioEndpointVolumeCallback`; `overlay --hud` CLI preview)
 - [x] Self-updater: own WinHTTP client against GitHub Releases (`version.txt`, `micswitchlite.exe.sha256`, `micswitchlite.exe`), version compare, streaming SHA-256, in-place rename swap, tray menu check/install/restart
 - [x] Packaging + CI/release pipeline: icon + VERSIONINFO resources, `scripts/package.ps1` (size gate), `scripts/metrics.ps1`, GitHub Actions `ci.yml` + manual `release.yml`
 - [x] Tray icon by state, context menu (Show / Mute-Unmute / Exit), minimize on close, start minimized
 - [x] Settings window: device pickers, sliders, radios, hotkey capture buttons + clear, notification preview, auto-apply (own icon pickers/custom icon files not implemented)
 - [x] Config persistence + defaults + validation (JSON, atomic write, serde defaults, validate())
 - [x] Autostart toggle, single instance
-- [ ] Logging to file
-- [x] Size gate <= 3 MB, smoke metrics (start/RSS) — release exe 1,030,144 B (~1006 KiB), `list input` median ~32.9 ms, tray idle ~13.7 MiB WS / 2.4 MiB private
+- [x] Logging to file (opt-in `logging` config section, rotation, local timestamps)
+- [x] Size gate <= 3 MB, smoke metrics (start/RSS) — release exe ~1 MB, `list input` median ~33 ms, tray idle ~13.7 MiB WS / 2.4 MiB private
 - [x] Portable edition: `portable.txt` marker -> `config.json` next to the exe, `%APPDATA%` untouched, portable ZIP in release assets
-- [x] Integration tests: `scripts/integration-tests.ps1` — 45 end-to-end checks (audio CLI, hooks via listen/inject, overlay geometry/pixel, tray app incl. hotkeys/sync/menu/exit, portable mode, local updater feed, single instance); skips sections whose prerequisites are missing
+- [x] Integration tests: `scripts/integration-tests.ps1` — 50 end-to-end checks (audio CLI, hooks via listen/inject, overlay geometry/pixel, tray app incl. hotkeys/sync/menu/exit, portable mode, local updater feed, single instance); skips sections whose prerequisites are missing
 - [x] Edge cases: sleep/resume re-applies runtime (hooks rebuilt, overlay raised, state re-read); saved overlay position ignored if its monitor is gone; notification output falls back to the default device when unplugged; console detached in app mode (no stray console window)
+
+## Next up — UI/UX roadmap (from user feedback)
+
+- [ ] Application version in the settings window title (`MicSwitchLite 0.2.0`)
+- [ ] Default Windows UI font everywhere, no bold text
+- [ ] Native Windows group boxes (`BS_GROUPBOX`) with captions instead of `— Section —` labels
+- [ ] Localization: English, Russian, Chinese (Simplified), Spanish, French, German, Portuguese (BR), Japanese, Korean, Hindi, Arabic, Hebrew, Sanskrit, Turkish, Italian, Vietnamese, Indonesian, Ukrainian — language selector in settings, system-language default, RTL layout for Arabic/Hebrew
+- [ ] Overlay size slider in 10 px steps
+- [ ] Custom icon files as an alternative to the rasterized glyph
+- [ ] Clean-VM integration test pass (VB-Cable loopback), SignPath signing
 
 ## Work plan (phases)
 

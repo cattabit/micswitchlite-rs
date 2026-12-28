@@ -185,6 +185,185 @@ pub fn render(size: u32, muted: bool, blink_on: bool, show_grip: bool) -> Vec<u8
     out
 }
 
+/// Seven-segment digit bitmask (a=1, b=2, c=4, d=8, e=16, f=32, g=64).
+fn digit_segments(digit: u8) -> u8 {
+    match digit {
+        0 => 63,
+        1 => 6,
+        2 => 91,
+        3 => 79,
+        4 => 102,
+        5 => 109,
+        6 => 125,
+        7 => 7,
+        8 => 127,
+        9 => 111,
+        _ => 0,
+    }
+}
+
+fn digit_distance(p: (f32, f32), rect: (f32, f32, f32, f32), t: f32, mask: u8) -> f32 {
+    let (px, py) = p;
+    let (x0, x1, y0, y1) = rect;
+    let xl = x0 + t;
+    let xr = x1 - t;
+    let yt = y0 + t;
+    let yb = y1 - t;
+    let ym = (y0 + y1) * 0.5;
+    let mut d = f32::MAX;
+    let mut seg = |ax: f32, ay: f32, bx: f32, by: f32| {
+        d = d.min(sd_segment(px, py, ax, ay, bx, by) - t * 0.55);
+    };
+    if mask & 1 != 0 {
+        seg(xl, yt, xr, yt);
+    }
+    if mask & 2 != 0 {
+        seg(xr, yt, xr, ym);
+    }
+    if mask & 4 != 0 {
+        seg(xr, ym, xr, yb);
+    }
+    if mask & 8 != 0 {
+        seg(xl, yb, xr, yb);
+    }
+    if mask & 16 != 0 {
+        seg(xl, ym, xl, yb);
+    }
+    if mask & 32 != 0 {
+        seg(xl, yt, xl, ym);
+    }
+    if mask & 64 != 0 {
+        seg(xl, ym, xr, ym);
+    }
+    d
+}
+
+/// Renders the output-volume HUD: percentage digits (7-segment), a level bar
+/// and a red slash on the bar while the output is muted. Same premultiplied
+/// BGRA layout as `render`.
+pub fn render_hud(size: u32, percent: u8, muted: bool) -> Vec<u8> {
+    let size = size.clamp(MIN_SIZE, MAX_SIZE);
+    let s = size as f32;
+    let cx = s / 2.0;
+    let cy = s / 2.0;
+    let percent = percent.min(100);
+    let text = percent.to_string();
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len() as f32;
+
+    // Digit geometry.
+    let h = 0.26 * s;
+    let w = h * 0.56;
+    let t = (h * 0.10).max(1.0);
+    let gap = w * 0.32;
+    let pct_w = w * 0.80;
+    let total_w = n * w + n * gap + pct_w;
+    let start_x = cx - total_w / 2.0;
+    let y0 = 0.165 * s;
+    let y1 = y0 + h;
+    // Bar geometry.
+    let bar_cy = 0.65 * s;
+    let bar_hx = 0.29 * s;
+    let bar_hy = 0.045 * s;
+    let inset = 0.012 * s;
+    let frac = percent as f32 / 100.0;
+
+    let mut out = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        let py = y as f32 + 0.5;
+        for x in 0..size {
+            let px = x as f32 + 0.5;
+            let mut r = 0.0f32;
+            let mut g = 0.0f32;
+            let mut b = 0.0f32;
+            let mut a = 0.0f32;
+            let mut blend = |color: [f32; 3], alpha: f32| {
+                if alpha <= 0.0 {
+                    return;
+                }
+                let inv = 1.0 - alpha;
+                r = color[0] * alpha + r * inv;
+                g = color[1] * alpha + g * inv;
+                b = color[2] * alpha + b * inv;
+                a = alpha + a * inv;
+            };
+
+            let dx = px - cx;
+            let dy = py - cy;
+            let dist_bg = (dx * dx + dy * dy).sqrt();
+            let bg_radius = s / 2.0 - 0.5;
+            blend(BG, coverage(dist_bg - bg_radius) * BG_ALPHA);
+            let ring_half = 0.018 * s;
+            let ring_radius = bg_radius - ring_half - 0.5;
+            blend(
+                RING,
+                coverage((dist_bg - ring_radius).abs() - ring_half) * RING_ALPHA,
+            );
+
+            // Digits + percent sign.
+            let label_color = if muted { SLASH } else { GLYPH };
+            let mut label_d = f32::MAX;
+            let mut cursor = start_x;
+            for ch in &chars {
+                let digit = ch.to_digit(10).unwrap_or(0) as u8;
+                label_d = label_d.min(digit_distance(
+                    (px, py),
+                    (cursor, cursor + w, y0, y1),
+                    t,
+                    digit_segments(digit),
+                ));
+                cursor += w + gap;
+            }
+            let px0 = cursor;
+            let px1 = cursor + pct_w;
+            let dot_r = t * 1.15;
+            let d1 = sd_circle(px, py, px0 + pct_w * 0.28, y0 + h * 0.24, dot_r);
+            let d2 = sd_circle(px, py, px0 + pct_w * 0.72, y1 - h * 0.24, dot_r);
+            let diag = sd_segment(
+                px,
+                py,
+                px1 - pct_w * 0.12,
+                y0 + h * 0.12,
+                px0 + pct_w * 0.12,
+                y1 - h * 0.12,
+            ) - t * 0.55;
+            label_d = label_d.min(d1).min(d2).min(diag);
+            blend(label_color, coverage(label_d) * GLYPH_ALPHA);
+
+            // Volume bar track.
+            let track = sd_rounded_box(px, py, cx, bar_cy, bar_hx, bar_hy, bar_hy);
+            blend(RING, coverage(track) * 0.26);
+
+            // Fill (muted: no fill, red slash instead).
+            if muted {
+                let slash = sd_segment(
+                    px,
+                    py,
+                    cx - 0.24 * s,
+                    bar_cy - 0.065 * s,
+                    cx + 0.24 * s,
+                    bar_cy + 0.065 * s,
+                ) - 0.017 * s;
+                blend(SLASH, coverage(slash) * SLASH_ALPHA);
+            } else if frac > 0.0 {
+                let inner_hx = bar_hx - inset;
+                let inner_hy = bar_hy - inset;
+                let fill_hx = (inner_hx * frac).max(inner_hy);
+                let fill_cx = (cx - inner_hx + fill_hx).min(cx + inner_hx - fill_hx);
+                let rd = fill_hx.min(inner_hy);
+                let fill = sd_rounded_box(px, py, fill_cx, bar_cy, fill_hx, inner_hy, rd);
+                blend(GLYPH, coverage(fill) * GLYPH_ALPHA);
+            }
+
+            out.push((b * 255.0).round().clamp(0.0, 255.0) as u8);
+            out.push((g * 255.0).round().clamp(0.0, 255.0) as u8);
+            out.push((r * 255.0).round().clamp(0.0, 255.0) as u8);
+            out.push((a * 255.0).round().clamp(0.0, 255.0) as u8);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,5 +498,54 @@ mod tests {
             render(64, false, false, false),
             render(64, false, false, false)
         );
+    }
+
+    #[test]
+    fn hud_renders_digits_bar_and_stays_deterministic() {
+        for size in [MIN_SIZE, 64, DEFAULT_SIZE, MAX_SIZE] {
+            let buf = render_hud(size, 65, false);
+            assert_eq!(buf.len(), (size * size * 4) as usize);
+        }
+        assert_eq!(render_hud(64, 40, false), render_hud(64, 40, false));
+        assert_ne!(render_hud(64, 40, false), render_hud(64, 70, false));
+        assert_ne!(render_hud(64, 40, false), render_hud(64, 40, true));
+        assert_ne!(render_hud(64, 40, false), render(64, false, false, false));
+        let buf = render_hud(64, 100, false);
+        for chunk in buf.chunks_exact(4) {
+            let a = chunk[3] as u16;
+            assert!(chunk[0] as u16 <= a + 1, "premultiplied b");
+            assert!(chunk[1] as u16 <= a + 1, "premultiplied g");
+            assert!(chunk[2] as u16 <= a + 1, "premultiplied r");
+        }
+    }
+
+    #[test]
+    fn hud_bar_fills_proportionally_and_muted_shows_red() {
+        let size = 120;
+        let row = (0.65 * size as f32) as u32;
+        let bright = |buf: &[u8], from_x: u32, to_x: u32| -> usize {
+            (from_x..to_x)
+                .filter(|&x| {
+                    let p = pixel(buf, size, x, row);
+                    p[3] > 200 && p[0] > 180 && p[1] > 180
+                })
+                .count()
+        };
+        let full = render_hud(size, 100, false);
+        let low = render_hud(size, 20, false);
+        assert!(
+            bright(&full, 20, 50) > 10,
+            "100% fills the left half of the bar"
+        );
+        assert!(
+            bright(&full, 70, 100) > 10,
+            "100% fills the right half of the bar"
+        );
+        assert_eq!(bright(&low, 70, 100), 0, "20% must not reach the right end");
+        let muted = render_hud(size, 100, true);
+        let is_red = |c: &[u8]| c[2] as i32 > c[0] as i32 + 40 && c[3] > 150;
+        let reds = muted.chunks_exact(4).filter(|c| is_red(c)).count();
+        assert!(reds > 30, "muted HUD shows red digits/slash, got {reds}");
+        assert_eq!(full.chunks_exact(4).filter(|c| is_red(c)).count(), 0);
     }
 }

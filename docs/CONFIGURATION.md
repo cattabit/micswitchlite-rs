@@ -73,6 +73,11 @@ executable, so the same binary can be used in both modes.
     "locked": false,
     "visibility": "always"
   },
+  "logging": {
+    "enabled": false,
+    "file": "",
+    "max_size_kb": 512
+  },
   "start_minimized": false,
   "minimize_on_close": true,
   "run_at_login": false
@@ -95,6 +100,7 @@ executable, so the same binary can be used in both modes.
 | `output_control` | object | disabled | Output (playback) device control slots. |
 | `notifications` | object | disabled | Sound feedback on microphone state changes. |
 | `overlay` | object | enabled | Always-on-top indicator window. |
+| `logging` | object | disabled | Opt-in file log (see below). |
 | `start_minimized` | bool | `false` | Tray app starts without opening the settings window. |
 | `minimize_on_close` | bool | `true` | The close button hides the settings window to the tray instead of quitting. |
 | `run_at_login` | bool | `false` | Mirrors the `HKCU\...\Run` value managed from the settings window. |
@@ -164,6 +170,18 @@ Sound spec: `beep:<freq_hz>[:<duration_ms>]` (synthesized tone) or a path to a
 | `locked` | bool | `false` | Click-through mode (double-click toggles it at runtime). |
 | `visibility` | string | `"always"` | `always`, `never`, `when-muted`, `when-unmuted`. |
 
+### `logging`
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | bool | `false` | Write a log file. Changing it takes effect on the next config apply (immediately in the settings window). |
+| `file` | string | `""` | Log path; empty = `micswitchlite.log` next to the config file (in portable mode — next to the exe). |
+| `max_size_kb` | integer 16–65536 | `512` | When the file would exceed this size it is renamed to `<file>.log.old` and a fresh file is started. |
+
+Lines look like `[2026-12-29 00:13:46.017] [INFO] ...`. Logged: app start,
+every applied config, hotkey actions with their results, tray commands,
+external/audio-event driven changes, notification failures and errors.
+
 ## Validation rules
 
 `validate()` rejects (with a message shown in the settings window status line):
@@ -175,7 +193,8 @@ Sound spec: `beep:<freq_hz>[:<duration_ms>]` (synthesized tone) or a path to a
   allowed and mean "silent");
 - `overlay.size` outside 24–300;
 - `overlay.opacity` outside 0–100;
-- `overlay.visibility` not in `always | never | when-muted | when-unmuted`.
+- `overlay.visibility` not in `always | never | when-muted | when-unmuted`;
+- `logging.max_size_kb` outside 16–65536.
 
 ## Device specification
 

@@ -69,19 +69,30 @@ impl Endpoint {
 }
 
 /// RAII guard for a COM apartment initialized on the current thread.
-struct ComApartment;
+/// If the thread was already initialized in another mode (e.g. the MTA
+/// audio-events worker), COM is still usable and the guard simply does not
+/// call CoUninitialize.
+struct ComApartment {
+    owns: bool,
+}
+
+const RPC_E_CHANGED_MODE: windows::core::HRESULT = windows::core::HRESULT(0x80010106u32 as i32);
 
 impl ComApartment {
     fn init() -> Result<Self, String> {
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() }
-            .map_err(|e| format!("CoInitializeEx failed: {e}"))?;
-        Ok(ComApartment)
+        match unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok() {
+            Ok(()) => Ok(ComApartment { owns: true }),
+            Err(e) if e.code() == RPC_E_CHANGED_MODE => Ok(ComApartment { owns: false }),
+            Err(e) => Err(format!("CoInitializeEx failed: {e}")),
+        }
     }
 }
 
 impl Drop for ComApartment {
     fn drop(&mut self) {
-        unsafe { CoUninitialize() };
+        if self.owns {
+            unsafe { CoUninitialize() };
+        }
     }
 }
 
@@ -92,12 +103,12 @@ fn take_pwstr(p: PWSTR) -> String {
     s
 }
 
-fn enumerator() -> Result<IMMDeviceEnumerator, String> {
+pub(crate) fn enumerator() -> Result<IMMDeviceEnumerator, String> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
         .map_err(|e| format!("failed to create MMDeviceEnumerator: {e}"))
 }
 
-fn endpoint_volume(device: &IMMDevice) -> Result<IAudioEndpointVolume, String> {
+pub(crate) fn endpoint_volume(device: &IMMDevice) -> Result<IAudioEndpointVolume, String> {
     unsafe { device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) }
         .map_err(|e| format!("failed to activate IAudioEndpointVolume: {e}"))
 }
@@ -323,6 +334,20 @@ pub fn repeat_volume(
         }
     }
     Ok(current)
+}
+
+/// Resolves the watched endpoint(s) for the event-driven audio watcher:
+/// `all` -> every active endpoint, otherwise the single resolved endpoint.
+pub(crate) fn devices_for(
+    en: &IMMDeviceEnumerator,
+    flow: Flow,
+    spec: &str,
+) -> Result<Vec<IMMDevice>, String> {
+    if is_all(spec) {
+        active_devices(en, flow)
+    } else {
+        resolve(en, flow, single_spec(spec)).map(|target| vec![target.device])
+    }
 }
 
 /// True when `spec` means "every active endpoint of the flow".

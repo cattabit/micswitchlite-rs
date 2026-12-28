@@ -171,14 +171,21 @@ impl Notifier {
                                     eprintln!(
                                         "notification output `{configured}` is unavailable; using the default output"
                                     );
+                                    crate::log::warn(&format!(
+                                        "notification output `{configured}` is unavailable; using the default output"
+                                    ));
                                     result = play(None, &clip, worker_volume);
                                 }
                             }
                             if let Err(e) = result {
                                 eprintln!("notification playback failed: {e}");
+                                crate::log::warn(&format!("notification playback failed: {e}"));
                             }
                         }
-                        Err(e) => eprintln!("notification sound error: {e}"),
+                        Err(e) => {
+                            eprintln!("notification sound error: {e}");
+                            crate::log::warn(&format!("notification sound error: {e}"));
+                        }
                     }
                     if worker_stopping.load(Ordering::SeqCst) {
                         return;
