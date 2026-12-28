@@ -69,6 +69,14 @@ impl Action {
     }
 }
 
+/// Result of executing one hotkey edge.
+pub struct ActionReport {
+    /// Human-readable state line to print (`ep.describe()` etc.).
+    pub line: String,
+    /// Resulting microphone mute state, when the action touched the mic.
+    pub mic_muted: Option<bool>,
+}
+
 /// Executes one action as hotkey edges arrive. Keeps the (optional) repeating
 /// volume thread for the volume actions.
 pub struct ActionRunner {
@@ -87,9 +95,14 @@ impl ActionRunner {
     }
 
     /// Applies a hotkey edge (`pressed == true` for the press edge). Returns a
-    /// status line to print, or `None` when the edge is not applicable.
-    pub fn edge(&mut self, pressed: bool) -> Option<Result<String, String>> {
-        let describe = |res: Result<audio::Endpoint, String>| res.map(|ep| ep.describe());
+    /// report to print, or `None` when the edge is not applicable.
+    pub fn edge(&mut self, pressed: bool) -> Option<Result<ActionReport, String>> {
+        let describe = |res: Result<audio::Endpoint, String>| {
+            res.map(|ep| ActionReport {
+                line: ep.describe(),
+                mic_muted: ep.muted,
+            })
+        };
         match self.action {
             Action::MicToggle if pressed => Some(describe(audio::toggle_mute(Flow::Input, None))),
             Action::MicMute if pressed => Some(describe(audio::set_mute(Flow::Input, None, true))),
@@ -108,7 +121,7 @@ impl ActionRunner {
         }
     }
 
-    fn volume_edge(&mut self, pressed: bool) -> Result<String, String> {
+    fn volume_edge(&mut self, pressed: bool) -> Result<ActionReport, String> {
         if pressed {
             self.volume_held.store(true, Ordering::SeqCst);
             if self.volume_thread.is_none() {
@@ -133,14 +146,19 @@ impl ActionRunner {
                     .map_err(|e| format!("failed to spawn volume thread: {e}"))?;
                 self.volume_thread = Some(handle);
             }
-            Ok("volume: repeating while held".to_string())
+            Ok(ActionReport {
+                line: "volume: repeating while held".to_string(),
+                mic_muted: None,
+            })
         } else {
             self.volume_held.store(false, Ordering::SeqCst);
             if let Some(handle) = self.volume_thread.take() {
                 let _ = handle.join();
             }
-            audio::state(Flow::Output, None)
-                .map(|ep| format!("volume stopped at {}", ep.describe()))
+            audio::state(Flow::Output, None).map(|ep| ActionReport {
+                line: format!("volume stopped at {}", ep.describe()),
+                mic_muted: None,
+            })
         }
     }
 }

@@ -234,6 +234,19 @@ pub fn list(flow: Flow) -> Result<Vec<Endpoint>, String> {
     Ok(endpoints)
 }
 
+/// Runs `f` with the endpoint of `flow` inside an initialized COM apartment.
+/// The device reference must not outlive the closure.
+pub(crate) fn with_device<T>(
+    flow: Flow,
+    spec: Option<&str>,
+    f: impl FnOnce(&IMMDevice) -> Result<T, String>,
+) -> Result<T, String> {
+    let _com = ComApartment::init()?;
+    let en = enumerator()?;
+    let target = resolve(&en, flow, spec)?;
+    f(&target.device)
+}
+
 /// Reads the state of a single endpoint (default one when `spec` is `None`).
 pub fn state(flow: Flow, spec: Option<&str>) -> Result<Endpoint, String> {
     let _com = ComApartment::init()?;

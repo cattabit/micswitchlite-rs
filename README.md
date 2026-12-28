@@ -4,7 +4,7 @@ Lightweight Windows microphone mute/unmute utility. Independent reimplementation
 inspired by [iXab3r/MicSwitch](https://github.com/iXab3r/MicSwitch) (no code or
 assets taken from it).
 
-**Status:** stages 1–2 done — Core Audio CLI and global hotkeys over low-level hooks (still a CLI prototype, no tray/UI yet). Release binary ~0.3 MB.
+**Status:** stages 1–3 done — Core Audio CLI, global hotkeys over low-level hooks, and WAV notification sounds (still a CLI prototype, no tray/UI yet). Release binary ~0.4 MB.
 
 ## Current capabilities
 
@@ -19,6 +19,11 @@ assets taken from it).
   repeat) modes, key suppression, `ignore_modifiers`, auto-repeat filtering.
   `listen` applies an action on hotkey edges; `inject` sends synthetic input
   for end-to-end testing.
+- Notification sounds on mic state change: own synthesized tones
+  (`beep:<freq_hz>[:<ms>]`, defaults 440 Hz mute / 660 Hz unmute) or WAV files
+  (PCM 8/16/24/32-bit and IEEE float 32/64-bit, plain or extensible) played
+  via WASAPI shared mode to the default or a selected render endpoint, with
+  per-playback volume (sample scaling). No MP3, no audio assets shipped.
 - Pure Win32 via the `windows` crate: COM is initialized per call (STA), only
   system DLLs are imported (no runtime dependencies).
 
@@ -32,13 +37,21 @@ micswitchlite unmute [input|output] [--device <id|name>]
 micswitchlite toggle [input|output] [--device <id|name>]
 micswitchlite volume <0-100> [input|output] [--device <id|name>]
 
+micswitchlite play <sound> [--device <id|name>] [--volume <0-100>]
+
 micswitchlite listen --hotkey "Ctrl+Shift+M" [--hotkey "Alt+M"]
                      [--action mic-toggle|mic-ptt|mic-ptm|out-toggle
                         |out-mute|out-unmute|out-vol-up|out-vol-down]
                      [--no-suppress] [--ignore-modifiers] [--once]
                      [--max-seconds N]
+                     [--notify] [--notify-mute <sound>] [--notify-unmute <sound>]
+                     [--notify-output <id|name>] [--notify-volume <0-100>]
 micswitchlite inject --key "Ctrl+Shift+M" [--hold-ms 100]
 ```
+
+`<sound>` is `beep:<freq_hz>[:<ms>]` (built-in synthesized tone) or a path to a
+PCM/IEEE-float `.wav` file. With `--notify` (or any `--notify-*` sound flag) a
+sound plays when the microphone state actually changes.
 
 Default flow is `input`; without `--device` the default endpoint is used.
 Hotkey gestures: `Ctrl+Shift+M`, `Alt+XButton1`, `F11`, `MediaPlayPause`, `Win+...`.
@@ -71,10 +84,9 @@ Release profile is tuned for size (`opt-level = "z"`, LTO, strip, panic=abort).
 
 ## Planned (see SPEC.md)
 
-Tray icon, global hotkeys (low-level keyboard/mouse hooks, Hold/Click modes),
-WAV notifications, always-on-top overlay (no GIF), settings window in raw Win32,
-config JSON, autostart; later: GitHub Releases updater and SignPath Foundation
-signing.
+Tray icon, always-on-top overlay (no GIF), settings window in raw Win32,
+config JSON, autostart, "all microphones" mode; later: GitHub Releases updater
+and SignPath Foundation signing.
 
 ## License
 

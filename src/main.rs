@@ -2,6 +2,7 @@ mod action;
 mod audio;
 mod hotkey;
 mod inject;
+mod sound;
 
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -9,6 +10,7 @@ use std::time::{Duration, Instant};
 use action::{Action, ActionRunner};
 use audio::{Endpoint, Flow};
 use hotkey::{HotkeyDef, HotkeyGesture, HotkeyMode, HotkeyState};
+use sound::{DEFAULT_MUTE_SOUND, DEFAULT_UNMUTE_SOUND, Notifier, SoundSpec};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -22,9 +24,12 @@ USAGE:
     micswitchlite toggle [input|output] [--device <id|name>]
     micswitchlite volume <0-100> [input|output] [--device <id|name>]
 
+    micswitchlite play <sound> [--device <id|name>] [--volume <0-100>]
     micswitchlite listen --hotkey <gesture> [--hotkey <gesture>...]
                          [--action <name>] [--no-suppress] [--ignore-modifiers]
                          [--once] [--max-seconds <N>]
+                         [--notify] [--notify-mute <sound>] [--notify-unmute <sound>]
+                         [--notify-output <id|name>] [--notify-volume <0-100>]
     micswitchlite inject --key <gesture> [--hold-ms <ms>]
 
     micswitchlite --version | --help
@@ -38,7 +43,11 @@ action when one of the hotkeys fires. Hotkey gestures look like `Ctrl+Shift+M`,
 `Alt+XButton1`, `F11`, `MediaPlayPause`. Actions: mic-toggle (default),
 mic-mute, mic-unmute, mic-ptt, mic-ptm, out-toggle, out-mute, out-unmute,
 out-vol-up, out-vol-down. Hotkeys are suppressed by default (`--no-suppress`
-disables that). `inject` sends synthetic input, useful to test `listen`.
+disables that). With `--notify` (or any --notify-* sound flag) a sound plays
+when the microphone state changes: built-in synthesized tones by default
+(mute: beep:440:90, unmute: beep:660:90); a sound is `beep:<freq_hz>[:<ms>]`
+or a path to a PCM/IEEE-float .wav file. `inject` sends synthetic input,
+useful to test `listen`.
 "#;
 
 #[derive(Debug, PartialEq)]
@@ -49,6 +58,10 @@ enum Cmd {
     Unmute,
     Toggle,
     Volume(u8),
+    Play {
+        sound: String,
+        volume: f32,
+    },
     Listen {
         gestures: Vec<String>,
         action: String,
@@ -56,6 +69,11 @@ enum Cmd {
         ignore_modifiers: bool,
         max_seconds: Option<u64>,
         once: bool,
+        notify: bool,
+        notify_mute: String,
+        notify_unmute: String,
+        notify_output: Option<String>,
+        notify_volume: f32,
     },
     Inject {
         gesture: String,
@@ -80,10 +98,21 @@ enum Kind {
     Unmute,
     Toggle,
     Volume,
+    Play,
     Listen,
     Inject,
     Help,
     Version,
+}
+
+fn parse_volume_percent(value: &str, flag: &str) -> Result<f32, String> {
+    let v: i32 = value
+        .parse()
+        .map_err(|_| format!("invalid {flag} value: {value}"))?;
+    if !(0..=100).contains(&v) {
+        return Err(format!("{flag} out of range 0-100: {v}"));
+    }
+    Ok(v as f32 / 100.0)
 }
 
 fn parse(argv: &[String]) -> Result<Args, String> {
@@ -99,6 +128,13 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     let mut once = false;
     let mut inject_key: Option<String> = None;
     let mut hold_ms: u64 = 100;
+    let mut positionals: Vec<String> = Vec::new();
+    let mut sound_volume: f32 = 1.0;
+    let mut notify_flag = false;
+    let mut notify_mute: Option<String> = None;
+    let mut notify_unmute: Option<String> = None;
+    let mut notify_output: Option<String> = None;
+    let mut notify_volume: f32 = 1.0;
 
     let mut i = 0;
     while i < argv.len() {
@@ -156,6 +192,34 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                     .parse::<u64>()
                     .map_err(|_| format!("invalid --hold-ms: {value}"))?;
             }
+            "--volume" => {
+                i += 1;
+                let value = argv.get(i).ok_or("--volume requires a value 0-100")?;
+                sound_volume = parse_volume_percent(value, "--volume")?;
+            }
+            "--notify" => notify_flag = true,
+            "--notify-mute" => {
+                i += 1;
+                let value = argv.get(i).ok_or("--notify-mute requires a sound")?;
+                notify_mute = Some(value.clone());
+            }
+            "--notify-unmute" => {
+                i += 1;
+                let value = argv.get(i).ok_or("--notify-unmute requires a sound")?;
+                notify_unmute = Some(value.clone());
+            }
+            "--notify-output" => {
+                i += 1;
+                let value = argv.get(i).ok_or("--notify-output requires a device")?;
+                notify_output = Some(value.clone());
+            }
+            "--notify-volume" => {
+                i += 1;
+                let value = argv
+                    .get(i)
+                    .ok_or("--notify-volume requires a value 0-100")?;
+                notify_volume = parse_volume_percent(value, "--notify-volume")?;
+            }
             other => {
                 if let Some(value) = other.strip_prefix("--device=") {
                     device = Some(value.to_string());
@@ -168,6 +232,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                         "mute" => kind = Some(Kind::Mute),
                         "unmute" => kind = Some(Kind::Unmute),
                         "toggle" => kind = Some(Kind::Toggle),
+                        "play" => kind = Some(Kind::Play),
                         "listen" | "daemon" => kind = Some(Kind::Listen),
                         "inject" => kind = Some(Kind::Inject),
                         "volume" | "vol" => {
@@ -184,6 +249,8 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                         }
                         other => return Err(format!("unknown command: {other}")),
                     }
+                } else if matches!(kind, Some(Kind::Play)) {
+                    positionals.push(other.to_string());
                 } else {
                     return Err(format!("unexpected argument: {other}"));
                 }
@@ -193,6 +260,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     }
 
     let kind = kind.ok_or("no command given; try --help")?;
+    let mut expected_positionals = 0usize;
     let cmd = match kind {
         Kind::Help => Cmd::Help,
         Kind::Version => Cmd::Version,
@@ -202,6 +270,18 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         Kind::Unmute => Cmd::Unmute,
         Kind::Toggle => Cmd::Toggle,
         Kind::Volume => Cmd::Volume(volume.ok_or("volume requires a value 0-100")?),
+        Kind::Play => {
+            expected_positionals = 1;
+            let sound = positionals
+                .first()
+                .ok_or("play requires a sound spec (beep:<freq_hz>[:<ms>] or a .wav path)")?
+                .clone();
+            SoundSpec::parse(&sound)?;
+            Cmd::Play {
+                sound,
+                volume: sound_volume,
+            }
+        }
         Kind::Listen => {
             if gestures.is_empty() {
                 return Err("listen requires at least one --hotkey <gesture>".into());
@@ -214,6 +294,13 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                     "unknown action: `{action}` (try mic-toggle, mic-ptt, out-vol-up, ...)"
                 ));
             }
+            let notify = notify_flag || notify_mute.is_some() || notify_unmute.is_some();
+            let notify_mute = notify_mute.unwrap_or_else(|| DEFAULT_MUTE_SOUND.to_string());
+            let notify_unmute = notify_unmute.unwrap_or_else(|| DEFAULT_UNMUTE_SOUND.to_string());
+            if notify {
+                SoundSpec::parse(&notify_mute)?;
+                SoundSpec::parse(&notify_unmute)?;
+            }
             Cmd::Listen {
                 gestures,
                 action,
@@ -221,6 +308,11 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                 ignore_modifiers,
                 max_seconds,
                 once,
+                notify,
+                notify_mute,
+                notify_unmute,
+                notify_output,
+                notify_volume,
             }
         }
         Kind::Inject => {
@@ -229,6 +321,12 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             Cmd::Inject { gesture, hold_ms }
         }
     };
+    if positionals.len() != expected_positionals {
+        return Err(format!(
+            "unexpected argument: {}",
+            positionals[expected_positionals]
+        ));
+    }
     Ok(Args {
         cmd,
         flow: flow.unwrap_or(Flow::Input),
@@ -286,6 +384,19 @@ fn run(args: Args) -> Result<(), String> {
             println!("{}", format_endpoint(&ep));
             Ok(())
         }
+        Cmd::Play { sound, volume } => {
+            let spec = SoundSpec::parse(&sound)?;
+            let clip = spec.load()?;
+            sound::play(args.device.as_deref(), &clip, volume)?;
+            println!(
+                "played {} ({} ms, {} Hz, {} ch)",
+                spec.label(),
+                clip.duration_ms(),
+                clip.sample_rate,
+                clip.channels
+            );
+            Ok(())
+        }
         Cmd::Listen {
             gestures,
             action,
@@ -293,14 +404,24 @@ fn run(args: Args) -> Result<(), String> {
             ignore_modifiers,
             max_seconds,
             once,
-        } => run_listen(
-            &gestures,
-            &action,
+            notify,
+            notify_mute,
+            notify_unmute,
+            notify_output,
+            notify_volume,
+        } => run_listen(ListenOptions {
+            gestures: &gestures,
+            action: &action,
             suppress,
             ignore_modifiers,
             max_seconds,
             once,
-        ),
+            notify,
+            notify_mute: &notify_mute,
+            notify_unmute: &notify_unmute,
+            notify_output: notify_output.as_deref(),
+            notify_volume,
+        }),
         Cmd::Inject { gesture, hold_ms } => {
             let gesture = HotkeyGesture::parse(&gesture)?;
             inject::send(gesture, hold_ms)?;
@@ -310,16 +431,23 @@ fn run(args: Args) -> Result<(), String> {
     }
 }
 
-fn run_listen(
-    gestures: &[String],
-    action_name: &str,
+struct ListenOptions<'a> {
+    gestures: &'a [String],
+    action: &'a str,
     suppress: bool,
     ignore_modifiers: bool,
     max_seconds: Option<u64>,
     once: bool,
-) -> Result<(), String> {
+    notify: bool,
+    notify_mute: &'a str,
+    notify_unmute: &'a str,
+    notify_output: Option<&'a str>,
+    notify_volume: f32,
+}
+
+fn run_listen(opts: ListenOptions<'_>) -> Result<(), String> {
     let action =
-        Action::parse(action_name).ok_or_else(|| format!("unknown action: {action_name}"))?;
+        Action::parse(opts.action).ok_or_else(|| format!("unknown action: {}", opts.action))?;
     let mode = if action.is_hold() {
         HotkeyMode::Hold
     } else {
@@ -327,7 +455,7 @@ fn run_listen(
     };
     let mut defs = Vec::new();
     let mut labels: Vec<(u32, String)> = Vec::new();
-    for (index, text) in gestures.iter().enumerate() {
+    for (index, text) in opts.gestures.iter().enumerate() {
         let gesture = HotkeyGesture::parse(text)?;
         let id = index as u32;
         labels.push((id, gesture.to_string()));
@@ -335,10 +463,22 @@ fn run_listen(
             id,
             gesture,
             mode,
-            suppress,
-            ignore_modifiers,
+            suppress: opts.suppress,
+            ignore_modifiers: opts.ignore_modifiers,
         });
     }
+
+    let notify_specs = if opts.notify {
+        Some((
+            SoundSpec::parse(opts.notify_mute)?,
+            SoundSpec::parse(opts.notify_unmute)?,
+        ))
+    } else {
+        None
+    };
+    let notifier = notify_specs
+        .as_ref()
+        .map(|_| Notifier::new(opts.notify_output.map(str::to_string), opts.notify_volume));
 
     let (mut handle, events) = hotkey::start(defs)?;
     let names = labels
@@ -350,12 +490,24 @@ fn run_listen(
         "listening: {names} -> {} ({:?}, suppress={}, ignore_modifiers={})",
         action.name(),
         mode,
-        suppress,
-        ignore_modifiers
+        opts.suppress,
+        opts.ignore_modifiers
     );
+    if let Some((mute, unmute)) = &notify_specs {
+        println!(
+            "notifications: mute={} unmute={} volume={:.0}% output={}",
+            mute.label(),
+            unmute.label(),
+            opts.notify_volume * 100.0,
+            opts.notify_output.unwrap_or("default")
+        );
+    }
 
+    let mut last_mic: Option<bool> = audio::state(Flow::Input, None).ok().and_then(|ep| ep.muted);
     let mut runner = ActionRunner::new(action);
-    let deadline = max_seconds.map(|s| Instant::now() + Duration::from_secs(s));
+    let deadline = opts
+        .max_seconds
+        .map(|s| Instant::now() + Duration::from_secs(s));
     loop {
         let event = match deadline {
             Some(deadline) => {
@@ -386,11 +538,29 @@ fn run_listen(
         println!("hotkey {label}: {state}");
         if let Some(result) = runner.edge(pressed) {
             match result {
-                Ok(line) => println!("  {line}"),
+                Ok(report) => {
+                    println!("  {}", report.line);
+                    if let (Some(notifier), Some((mute_spec, unmute_spec))) =
+                        (&notifier, &notify_specs)
+                    {
+                        if let Some(muted) = report.mic_muted {
+                            if last_mic != Some(muted) {
+                                let spec = if muted {
+                                    mute_spec.clone()
+                                } else {
+                                    unmute_spec.clone()
+                                };
+                                println!("  notification: {}", spec.label());
+                                notifier.play(spec);
+                            }
+                            last_mic = Some(muted);
+                        }
+                    }
+                }
                 Err(e) => println!("  error: {e}"),
             }
         }
-        if once && pressed {
+        if opts.once && pressed {
             break;
         }
     }
@@ -475,6 +645,39 @@ mod tests {
     }
 
     #[test]
+    fn play_parses_sound_and_flags() {
+        let a = parse(&v(&["play", "beep:440:90"])).unwrap();
+        assert_eq!(
+            a.cmd,
+            Cmd::Play {
+                sound: "beep:440:90".into(),
+                volume: 1.0
+            }
+        );
+        let a = parse(&v(&[
+            "play",
+            "C:/sounds/ding.wav",
+            "--volume",
+            "60",
+            "--device",
+            "Headphones",
+        ]))
+        .unwrap();
+        assert_eq!(
+            a.cmd,
+            Cmd::Play {
+                sound: "C:/sounds/ding.wav".into(),
+                volume: 0.6
+            }
+        );
+        assert_eq!(a.device.as_deref(), Some("Headphones"));
+        assert!(parse(&v(&["play"])).is_err());
+        assert!(parse(&v(&["play", "beep:440", "extra"])).is_err());
+        assert!(parse(&v(&["play", "beep:99999"])).is_err());
+        assert!(parse(&v(&["play", "beep:440", "--volume", "150"])).is_err());
+    }
+
+    #[test]
     fn listen_parses_repeated_hotkeys_and_flags() {
         let a = parse(&v(&[
             "listen",
@@ -488,6 +691,7 @@ mod tests {
             "--once",
             "--max-seconds",
             "5",
+            "--notify",
         ]))
         .unwrap();
         match a.cmd {
@@ -498,6 +702,11 @@ mod tests {
                 ignore_modifiers,
                 max_seconds,
                 once,
+                notify,
+                notify_mute,
+                notify_unmute,
+                notify_output,
+                notify_volume,
             } => {
                 assert_eq!(gestures, v(&["Ctrl+Shift+M", "Alt+M"]));
                 assert_eq!(action, "mic-ptt");
@@ -505,9 +714,59 @@ mod tests {
                 assert!(ignore_modifiers);
                 assert_eq!(max_seconds, Some(5));
                 assert!(once);
+                assert!(notify);
+                assert_eq!(notify_mute, DEFAULT_MUTE_SOUND);
+                assert_eq!(notify_unmute, DEFAULT_UNMUTE_SOUND);
+                assert_eq!(notify_output, None);
+                assert_eq!(notify_volume, 1.0);
             }
             other => panic!("unexpected command: {other:?}"),
         }
+    }
+
+    #[test]
+    fn listen_notify_flags_enable_and_customize() {
+        let a = parse(&v(&[
+            "listen",
+            "--hotkey",
+            "F9",
+            "--notify-mute",
+            "beep:300:50",
+            "--notify-output",
+            "Headphones",
+            "--notify-volume",
+            "50",
+        ]))
+        .unwrap();
+        match a.cmd {
+            Cmd::Listen {
+                notify,
+                notify_mute,
+                notify_unmute,
+                notify_output,
+                notify_volume,
+                ..
+            } => {
+                assert!(notify);
+                assert_eq!(notify_mute, "beep:300:50");
+                assert_eq!(notify_unmute, DEFAULT_UNMUTE_SOUND);
+                assert_eq!(notify_output.as_deref(), Some("Headphones"));
+                assert_eq!(notify_volume, 0.5);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        assert!(
+            parse(&v(&[
+                "listen",
+                "--hotkey",
+                "F9",
+                "--notify-unmute",
+                "beep:bogus"
+            ]))
+            .is_err()
+        );
+        assert!(parse(&v(&["listen", "--hotkey", "F9", "--notify-volume", "x"])).is_err());
+        assert!(parse(&v(&["listen", "--hotkey", "F9", "--notify-output"])).is_err());
     }
 
     #[test]
@@ -520,6 +779,7 @@ mod tests {
                 ignore_modifiers,
                 max_seconds,
                 once,
+                notify,
                 ..
             } => {
                 assert_eq!(action, "mic-toggle");
@@ -527,6 +787,7 @@ mod tests {
                 assert!(!ignore_modifiers);
                 assert_eq!(max_seconds, None);
                 assert!(!once);
+                assert!(!notify);
             }
             other => panic!("unexpected command: {other:?}"),
         }
