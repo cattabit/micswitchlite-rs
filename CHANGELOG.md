@@ -29,6 +29,8 @@ All notable changes to MicSwitchLite are documented here. The project follows
   `DEFAULT_GUI_FONT`) instead of the raw Win32 system font; bold is gone.
 - Settings window slightly larger (1040×710) to fit grouped sections.
 
+Published: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.3.0
+
 [0.3.0]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.3.0
 
 ## [0.2.1] — 2026-12-29

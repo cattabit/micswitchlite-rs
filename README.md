@@ -333,14 +333,16 @@ Releases are published at
 `github.com/cattabit/micswitchlite-rs/releases`; the updater consumes the
 `latest/download` redirect.
 
+Published: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.3.0
+
 ## Project metrics
 
 Measured on the development machine (Windows 11, GNU toolchain), release build:
 
 | Metric | Value | Target |
 |---|---|---|
-| Executable size | 1,122,816 bytes (~1097 KiB) GNU build; CI MSVC build (0.3.0) — see release asset | ≤ 3 MiB gate (goal 1.5 MiB) |
-| Portable ZIP | 385,539 bytes | — |
+| Executable size | 1,122,816 bytes (~1097 KiB) GNU build; 1,118,208 bytes (~1092 KiB) CI MSVC build (0.3.0) | ≤ 3 MiB gate (goal 1.5 MiB) |
+| Portable ZIP | 385,539 bytes (local); 394,899 bytes (CI release) | — |
 | `list input` start time | median 32.9 ms (first run after build ~120 ms incl. AV scan) | < 60 ms warm |
 | Tray app idle memory | 13.7 MiB working set / 2.4 MiB private | < 15 MiB |
 | Unit tests | 97 | — |
