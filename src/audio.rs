@@ -52,6 +52,22 @@ pub struct Endpoint {
     pub volume: Option<f32>,
 }
 
+impl Endpoint {
+    /// Compact one-line status, e.g. `[MUTED]  82.4%  Microphone (USB)`.
+    pub fn describe(&self) -> String {
+        let mute = match self.muted {
+            Some(true) => "MUTED",
+            Some(false) => "live ",
+            None => "  ?  ",
+        };
+        let vol = match self.volume {
+            Some(v) => format!("{:>5.1}%", v * 100.0),
+            None => "    ? ".into(),
+        };
+        format!("[{mute}] {vol}  {}", self.name)
+    }
+}
+
 /// RAII guard for a COM apartment initialized on the current thread.
 struct ComApartment;
 
@@ -259,4 +275,38 @@ pub fn set_volume(flow: Flow, spec: Option<&str>, scalar: f32) -> Result<Endpoin
     with_volume(flow, spec, |vol| unsafe {
         vol.SetMasterVolumeLevelScalar(scalar, NO_EVENT)
     })
+}
+
+/// Steps the volume of the default endpoint of `flow` by `delta` every
+/// `interval` while `keep_going()` stays true. The endpoint is resolved once
+/// (no per-step COM setup), so the repeat loop stays responsive. Returns the
+/// final scalar volume.
+pub fn repeat_volume(
+    flow: Flow,
+    delta: f32,
+    interval: std::time::Duration,
+    keep_going: impl Fn() -> bool,
+) -> Result<f32, String> {
+    let _com = ComApartment::init()?;
+    let en = enumerator()?;
+    let target = resolve(&en, flow, None)?;
+    let volume = endpoint_volume(&target.device)?;
+    let mut current = unsafe { volume.GetMasterVolumeLevelScalar() }
+        .map_err(|e| format!("failed to read volume: {e}"))?;
+    while keep_going() {
+        let next = (current + delta).clamp(0.0, 1.0);
+        if (next - current).abs() > f32::EPSILON {
+            unsafe { volume.SetMasterVolumeLevelScalar(next, NO_EVENT) }
+                .map_err(|e| format!("failed to set volume: {e}"))?;
+            current = next;
+        }
+        let deadline = std::time::Instant::now() + interval;
+        while std::time::Instant::now() < deadline {
+            if !keep_going() {
+                return Ok(current);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    Ok(current)
 }

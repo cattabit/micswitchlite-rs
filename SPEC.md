@@ -31,9 +31,9 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 - [x] Core Audio: enumerate endpoints, mute/unmute/toggle, volume read/set (MVP CLI)
 - [ ] "All microphones" virtual target (apply mute + volume to every input, including hot-plugged)
 - [ ] React to external state changes and device hot-plug (`IMMNotificationClient`, endpoint volume callback)
-- [ ] Global hotkeys: toggle / push-to-talk / push-to-mute, suppress key, ignore modifiers, XButtons
-- [ ] Separate hotkeys: mute only, unmute only, toggle, PTT, PTM; enable/disable "advanced hotkeys"
-- [ ] Output device control: mute/unmute/toggle + volume up/down while held
+- [ ] Output device control: mute/unmute/toggle + volume up/down while held (actions + hotkeys done, wiring to config/UI pending)
+- [x] Global hotkeys: toggle / push-to-talk / push-to-mute, suppress key, ignore modifiers, XButtons (engine + hooks done; CLI `listen`/`inject`)
+- [x] Separate hotkeys per action (toggle, mute, unmute, PTT, PTM, output actions) at engine level; "advanced hotkeys" toggle and list UI pending
 - [ ] WAV notifications on mute/unmute, built-in tones, custom file, volume, play button, output device selector
 - [ ] Overlay window: icon by state, blinking live indicator, opacity, move/resize, lock (click-through), visibility modes, custom icons, reset position
 - [ ] Output volume HUD in overlay for 2 s after change

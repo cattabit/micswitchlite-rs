@@ -4,15 +4,21 @@ Lightweight Windows microphone mute/unmute utility. Independent reimplementation
 inspired by [iXab3r/MicSwitch](https://github.com/iXab3r/MicSwitch) (no code or
 assets taken from it).
 
-**Status:** MVP in progress — Core Audio core only (CLI), 300 KB release binary.
+**Status:** stages 1–2 done — Core Audio CLI and global hotkeys over low-level hooks (still a CLI prototype, no tray/UI yet). Release binary ~0.3 MB.
 
-## Current capabilities (MVP, CLI)
+## Current capabilities
 
 - Enumerate active input (microphone) and output endpoints with state:
   default marker, mute flag, master volume.
 - Mute / unmute / toggle the default endpoint or any endpoint matched by exact
   id or friendly-name substring.
 - Set master volume of an endpoint (0–100).
+- Global hotkeys via `WH_KEYBOARD_LL` + `WH_MOUSE_LL` hooks on a dedicated
+  message-loop thread: multiple gestures per action, mouse buttons (incl.
+  XButton1/2), Click (toggle) and Hold (push-to-talk / push-to-mute / volume
+  repeat) modes, key suppression, `ignore_modifiers`, auto-repeat filtering.
+  `listen` applies an action on hotkey edges; `inject` sends synthetic input
+  for end-to-end testing.
 - Pure Win32 via the `windows` crate: COM is initialized per call (STA), only
   system DLLs are imported (no runtime dependencies).
 
@@ -25,9 +31,27 @@ micswitchlite mute [input|output] [--device <id|name>]
 micswitchlite unmute [input|output] [--device <id|name>]
 micswitchlite toggle [input|output] [--device <id|name>]
 micswitchlite volume <0-100> [input|output] [--device <id|name>]
+
+micswitchlite listen --hotkey "Ctrl+Shift+M" [--hotkey "Alt+M"]
+                     [--action mic-toggle|mic-ptt|mic-ptm|out-toggle
+                        |out-mute|out-unmute|out-vol-up|out-vol-down]
+                     [--no-suppress] [--ignore-modifiers] [--once]
+                     [--max-seconds N]
+micswitchlite inject --key "Ctrl+Shift+M" [--hold-ms 100]
 ```
 
 Default flow is `input`; without `--device` the default endpoint is used.
+Hotkey gestures: `Ctrl+Shift+M`, `Alt+XButton1`, `F11`, `MediaPlayPause`, `Win+...`.
+Hotkeys are suppressed by default (`--no-suppress` lets the key through).
+
+Quick self-test in two shells:
+
+```
+# shell 1
+micswitchlite listen --hotkey "Ctrl+Alt+Shift+F11" --action mic-toggle
+# shell 2
+micswitchlite inject --key "Ctrl+Alt+Shift+F11"
+```
 
 ## Build
 
