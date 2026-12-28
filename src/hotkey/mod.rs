@@ -1,5 +1,6 @@
 //! Global hotkey subsystem: gesture parsing, matching engine, low-level hooks.
 
+pub mod capture;
 pub mod engine;
 pub mod gesture;
 mod hook;

@@ -48,7 +48,8 @@ const MSG_SET_LOCKED: u32 = MSG_BASE + 2;
 const MSG_SET_OPACITY: u32 = MSG_BASE + 3;
 const MSG_SET_VISIBILITY: u32 = MSG_BASE + 4;
 const MSG_SET_SIZE: u32 = MSG_BASE + 5;
-const MSG_SHUTDOWN: u32 = MSG_BASE + 6;
+const MSG_SET_POS: u32 = MSG_BASE + 6;
+const MSG_SHUTDOWN: u32 = MSG_BASE + 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -202,6 +203,11 @@ impl OverlayHandle {
 
     pub fn set_size(&self, size: u32) {
         self.post(MSG_SET_SIZE, size as usize, 0);
+    }
+
+    pub fn set_position(&self, x: i32, y: i32) {
+        let packed = ((y as u16 as usize) << 16) | (x as u16 as usize);
+        self.post(MSG_SET_POS, 0, packed as isize);
     }
 
     pub fn stop(&mut self) {
@@ -583,6 +589,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         MSG_SET_SIZE => {
             state.size = (wparam.0 as u32).clamp(MIN_SIZE, MAX_SIZE);
             let _ = paint(state);
+            LRESULT(0)
+        }
+        MSG_SET_POS => {
+            let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+            let _ = unsafe {
+                SetWindowPos(
+                    state.hwnd,
+                    None,
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                )
+            };
             LRESULT(0)
         }
         MSG_SHUTDOWN => {

@@ -1,0 +1,822 @@
+//! Application runtime: single instance, tray icon, global hotkeys, overlay,
+//! notification sounds, microphone state polling and the settings window.
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use windows::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HICON,
+    IDC_ARROW, LoadCursorW, MB_ICONWARNING, MB_OK, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SetForegroundWindow, TranslateMessage, WM_COMMAND, WM_CONTEXTMENU,
+    WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_RBUTTONUP, WNDCLASSEXW,
+    WS_OVERLAPPEDWINDOW,
+};
+use windows::core::{PCWSTR, w};
+
+use crate::action::{Action, ActionRunner};
+use crate::audio::{self, Flow};
+use crate::config::{Config, HotkeyCfg, MuteMode};
+use crate::hotkey::{self, HotkeyDef, HotkeyEvent, HotkeyHandle, HotkeyMode, HotkeyState};
+use crate::overlay::{OverlayHandle, OverlayOptions};
+use crate::settings::{self, MSG_SETTINGS_DESTROYED, MSG_SETTINGS_STATE, SettingsContext};
+use crate::sound::{Notifier, SoundSpec};
+use crate::tray::{self, CMD_EXIT, CMD_SHOW, CMD_TOGGLE_MUTE, TrayIcon};
+
+const WM_APP_TRAY: u32 = 0x8000 + 20;
+const WM_APP_MIC_STATE: u32 = 0x8000 + 21;
+const WM_APP_STOP: u32 = 0x8000 + 22;
+
+/// Options for `app` (also the default no-argument mode).
+#[derive(Debug, Clone, Default)]
+pub struct AppOptions {
+    pub config_path: Option<PathBuf>,
+    pub show_settings: bool,
+    pub max_seconds: Option<u64>,
+}
+
+enum RtMsg {
+    Hotkey(HotkeyEvent),
+    Apply,
+    External(bool),
+    ToggleMute,
+    Quit,
+}
+
+struct ActiveHotkeys {
+    handle: HotkeyHandle,
+    forwarder: Option<JoinHandle<()>>,
+}
+
+impl Drop for ActiveHotkeys {
+    fn drop(&mut self) {
+        self.handle.stop();
+        if let Some(forwarder) = self.forwarder.take() {
+            let _ = forwarder.join();
+        }
+    }
+}
+
+/// AppState is only touched from the UI thread (window procedures and the
+/// message-loop host), so the raw Win32 handles inside are safe to send.
+struct SendApp(Box<AppState>);
+unsafe impl Send for SendApp {}
+impl std::ops::Deref for SendApp {
+    type Target = AppState;
+    fn deref(&self) -> &AppState {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for SendApp {
+    fn deref_mut(&mut self) -> &mut AppState {
+        &mut self.0
+    }
+}
+
+struct AppState {
+    config: Arc<Mutex<Config>>,
+    #[allow(dead_code)]
+    config_path: PathBuf,
+    tray: TrayIcon,
+    icon_live: HICON,
+    icon_muted: HICON,
+    tray_hwnd: HWND,
+    hwnd_settings: Option<HWND>,
+    #[allow(dead_code)]
+    settings_ctx: Option<Arc<SettingsContext>>,
+    rt_tx: Sender<RtMsg>,
+    rt_thread: Option<JoinHandle<()>>,
+    mic_muted: bool,
+}
+
+static APP: Mutex<Option<SendApp>> = Mutex::new(None);
+
+fn percent_to_alpha(percent: u8) -> u8 {
+    ((percent.min(100) as u16 * 255 + 50) / 100) as u8
+}
+
+/// The window procedure of the hidden tray window.
+unsafe extern "system" fn tray_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_NCCREATE => LRESULT(1),
+        WM_APP_TRAY => {
+            let event = lparam.0 as u32;
+            match event {
+                WM_LBUTTONUP | WM_LBUTTONDBLCLK => show_settings_window(),
+                WM_RBUTTONUP | WM_CONTEXTMENU => {
+                    let muted = current_mic_muted();
+                    tray::show_tray_menu(hwnd, muted);
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            let id = (wparam.0 & 0xFFFF) as u32;
+            match id {
+                CMD_SHOW => show_settings_window(),
+                CMD_TOGGLE_MUTE => send_rt(RtMsg::ToggleMute),
+                CMD_EXIT => request_exit(hwnd),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_APP_MIC_STATE => {
+            update_tray_state(wparam.0 != 0);
+            LRESULT(0)
+        }
+        MSG_SETTINGS_DESTROYED => {
+            if let Ok(mut guard) = APP.lock() {
+                if let Some(app) = guard.as_mut() {
+                    app.hwnd_settings = None;
+                    app.settings_ctx = None;
+                }
+            }
+            LRESULT(0)
+        }
+        WM_APP_STOP => {
+            request_exit(hwnd);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            unsafe {
+                PostQuitMessage(0);
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn current_mic_muted() -> bool {
+    APP.lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|app| app.mic_muted))
+        .unwrap_or(false)
+}
+
+fn send_rt(msg: RtMsg) {
+    if let Ok(guard) = APP.lock() {
+        if let Some(app) = guard.as_ref() {
+            let _ = app.rt_tx.send(msg);
+        }
+    }
+}
+
+fn update_tray_state(muted: bool) {
+    if let Ok(mut guard) = APP.lock() {
+        if let Some(app) = guard.as_mut() {
+            app.mic_muted = muted;
+            let icon = if muted { app.icon_muted } else { app.icon_live };
+            let tip = if muted {
+                "MicSwitchLite — microphone muted"
+            } else {
+                "MicSwitchLite — microphone live"
+            };
+            app.tray.update(icon, tip);
+            if let Some(settings_hwnd) = app.hwnd_settings {
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(settings_hwnd),
+                        MSG_SETTINGS_STATE,
+                        WPARAM(muted as usize),
+                        LPARAM(0),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn show_settings_window() {
+    let mut guard = match APP.lock() {
+        Ok(guard) => guard,
+        Err(_) => return,
+    };
+    let Some(app) = guard.as_mut() else {
+        return;
+    };
+    if let Some(hwnd) = app.hwnd_settings {
+        settings::show(hwnd);
+        return;
+    }
+    let tray_hwnd = app.tray_hwnd;
+    let config = Arc::clone(&app.config);
+    let config_path = app.config_path.clone();
+    let rt_tx = app.rt_tx.clone();
+    let devices_input = audio::list(Flow::Input).unwrap_or_default();
+    let devices_output = audio::list(Flow::Output).unwrap_or_default();
+
+    let apply_cfg = Arc::clone(&config);
+    let apply_path = config_path.clone();
+    let apply_tx = rt_tx.clone();
+    let on_apply = Box::new(move |cfg: &Config| {
+        if let Ok(mut current) = apply_cfg.lock() {
+            *current = cfg.clone();
+        }
+        if let Err(e) = cfg.save(&apply_path) {
+            eprintln!("config save failed: {e}");
+        }
+        let _ = apply_tx.send(RtMsg::Apply);
+    });
+    let on_run_at_login = Box::new(|enable: bool| crate::autostart::set_enabled(enable));
+    let tray_isize = tray_hwnd.0 as isize;
+    let on_exit = Box::new(move || unsafe {
+        let _ = PostMessageW(
+            Some(HWND(tray_isize as *mut c_void)),
+            WM_COMMAND,
+            WPARAM(CMD_EXIT as usize),
+            LPARAM(0),
+        );
+    });
+    let ctx = Arc::new(SettingsContext {
+        config,
+        devices_input,
+        devices_output,
+        on_apply,
+        on_run_at_login,
+        on_exit,
+    });
+    match settings::create(tray_hwnd, Arc::clone(&ctx)) {
+        Ok(hwnd) => {
+            app.hwnd_settings = Some(hwnd);
+            app.settings_ctx = Some(ctx);
+            settings::show(hwnd);
+            unsafe {
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+        Err(e) => {
+            eprintln!("settings window failed: {e}");
+            unsafe {
+                let _ = MessageBoxW(
+                    Some(tray_hwnd),
+                    w!("Cannot open the settings window"),
+                    w!("MicSwitchLite"),
+                    MB_OK | MB_ICONWARNING,
+                );
+            }
+        }
+    }
+}
+
+fn request_exit(tray_hwnd: HWND) {
+    let taken = APP.lock().ok().and_then(|mut guard| guard.take());
+    if let Some(mut app) = taken {
+        let _ = app.rt_tx.send(RtMsg::Quit);
+        if let Some(runtime) = app.rt_thread.take() {
+            let _ = runtime.join();
+        }
+        app.tray.remove();
+        unsafe {
+            if let Some(settings_hwnd) = app.hwnd_settings {
+                let _ = DestroyWindow(settings_hwnd);
+            }
+            let _ = DestroyWindow(tray_hwnd);
+        }
+        tray::destroy_icon(app.icon_live);
+        tray::destroy_icon(app.icon_muted);
+        let _ = app.rt_tx.send(RtMsg::Quit);
+        // AppState (and TrayIcon) dropped here.
+    }
+}
+
+struct Runtime {
+    rx: Receiver<RtMsg>,
+    tx: Sender<RtMsg>,
+    config: Arc<Mutex<Config>>,
+    ui_hwnd: isize,
+    hooks: Option<ActiveHotkeys>,
+    runners: HashMap<u32, ActionRunner>,
+    overlay: Option<OverlayHandle>,
+    notifier: Option<Notifier>,
+    notify_specs: Option<(SoundSpec, SoundSpec)>,
+    last_mic: Option<bool>,
+}
+
+impl Runtime {
+    fn new(
+        rx: Receiver<RtMsg>,
+        tx: Sender<RtMsg>,
+        config: Arc<Mutex<Config>>,
+        ui_hwnd: isize,
+    ) -> Self {
+        Self {
+            rx,
+            tx,
+            config,
+            ui_hwnd,
+            hooks: None,
+            runners: HashMap::new(),
+            overlay: None,
+            notifier: None,
+            notify_specs: None,
+            last_mic: None,
+        }
+    }
+
+    fn post_state(&self, muted: bool) {
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(self.ui_hwnd as *mut c_void)),
+                WM_APP_MIC_STATE,
+                WPARAM(muted as usize),
+                LPARAM(0),
+            );
+        }
+    }
+
+    fn apply_mic_state(&mut self, muted: bool, allow_sound: bool) {
+        let changed = self.last_mic != Some(muted);
+        self.last_mic = Some(muted);
+        if let Some(overlay) = &self.overlay {
+            overlay.set_muted(muted);
+        }
+        if allow_sound && changed {
+            if let (Some(notifier), Some((mute_spec, unmute_spec))) =
+                (&self.notifier, &self.notify_specs)
+            {
+                notifier.play(if muted {
+                    mute_spec.clone()
+                } else {
+                    unmute_spec.clone()
+                });
+            }
+        }
+        self.post_state(muted);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_slot(
+        &mut self,
+        defs: &mut Vec<HotkeyDef>,
+        next_id: &mut u32,
+        slot: &HotkeyCfg,
+        action: Action,
+        hold: bool,
+        mic_spec: &str,
+        out_spec: &str,
+    ) {
+        let Ok(gestures) = slot.gestures() else {
+            return;
+        };
+        if gestures.is_empty() {
+            return;
+        }
+        let id = *next_id;
+        *next_id += 1;
+        let mode = if hold {
+            HotkeyMode::Hold
+        } else {
+            HotkeyMode::Click
+        };
+        for gesture in gestures {
+            defs.push(HotkeyDef {
+                id,
+                gesture,
+                mode,
+                suppress: slot.suppress,
+                ignore_modifiers: slot.ignore_modifiers,
+            });
+        }
+        self.runners.insert(
+            id,
+            ActionRunner::with_devices(action, mic_spec.to_string(), out_spec.to_string()),
+        );
+    }
+
+    fn apply_config(&mut self) {
+        let cfg = self.config.lock().unwrap().clone();
+
+        // Drop previous hooks/runners first.
+        self.hooks = None;
+        self.runners.clear();
+
+        let mic_spec = cfg.microphone.clone();
+        let out_spec = cfg.output_control.device.clone();
+        let mut defs: Vec<HotkeyDef> = Vec::new();
+        let mut next_id: u32 = 0;
+
+        let main_action = match cfg.mute_mode {
+            MuteMode::Toggle => Action::MicToggle,
+            MuteMode::PushToTalk => Action::MicPushToTalk,
+            MuteMode::PushToMute => Action::MicPushToMute,
+        };
+        self.add_slot(
+            &mut defs,
+            &mut next_id,
+            &cfg.hotkey,
+            main_action,
+            main_action.is_hold(),
+            &mic_spec,
+            &out_spec,
+        );
+
+        if cfg.advanced_hotkeys_enabled {
+            let slots: [(&HotkeyCfg, Action, bool); 5] = [
+                (&cfg.extra_hotkeys.toggle, Action::MicToggle, false),
+                (&cfg.extra_hotkeys.mute, Action::MicMute, false),
+                (&cfg.extra_hotkeys.unmute, Action::MicUnmute, false),
+                (&cfg.extra_hotkeys.push_to_talk, Action::MicPushToTalk, true),
+                (&cfg.extra_hotkeys.push_to_mute, Action::MicPushToMute, true),
+            ];
+            for (slot, action, hold) in slots {
+                self.add_slot(
+                    &mut defs,
+                    &mut next_id,
+                    slot,
+                    action,
+                    hold,
+                    &mic_spec,
+                    &out_spec,
+                );
+            }
+        }
+
+        if cfg.output_control.enabled {
+            let slots: [(&HotkeyCfg, Action, bool); 5] = [
+                (&cfg.output_control.toggle, Action::OutToggle, false),
+                (&cfg.output_control.mute, Action::OutMute, false),
+                (&cfg.output_control.unmute, Action::OutUnmute, false),
+                (&cfg.output_control.volume_up, Action::OutVolumeUp, true),
+                (&cfg.output_control.volume_down, Action::OutVolumeDown, true),
+            ];
+            for (slot, action, hold) in slots {
+                self.add_slot(
+                    &mut defs,
+                    &mut next_id,
+                    slot,
+                    action,
+                    hold,
+                    &mic_spec,
+                    &out_spec,
+                );
+            }
+        }
+
+        if !defs.is_empty() {
+            match hotkey::start(defs) {
+                Ok((handle, events)) => {
+                    let tx = self.tx.clone();
+                    let forwarder = thread::Builder::new()
+                        .name("hotkey-forward".to_string())
+                        .spawn(move || {
+                            while let Ok(event) = events.recv() {
+                                if tx.send(RtMsg::Hotkey(event)).is_err() {
+                                    break;
+                                }
+                            }
+                        })
+                        .ok();
+                    self.hooks = Some(ActiveHotkeys { handle, forwarder });
+                }
+                Err(e) => eprintln!("hotkey hooks failed: {e}"),
+            }
+        }
+
+        // Overlay.
+        let overlay_cfg = cfg.overlay.clone();
+        if overlay_cfg.enabled {
+            let visibility = overlay_cfg.visibility_mode();
+            let muted = self.last_mic.unwrap_or(false);
+            let position = match (overlay_cfg.x, overlay_cfg.y) {
+                (Some(x), Some(y)) => Some((x, y)),
+                _ => None,
+            };
+            if let Some(handle) = &self.overlay {
+                handle.set_size(overlay_cfg.size);
+                handle.set_opacity(percent_to_alpha(overlay_cfg.opacity));
+                handle.set_locked(overlay_cfg.locked);
+                handle.set_visibility(visibility);
+                handle.set_muted(muted);
+                if let Some((x, y)) = position {
+                    handle.set_position(x, y);
+                }
+            } else {
+                match OverlayHandle::spawn(OverlayOptions {
+                    position,
+                    size: overlay_cfg.size,
+                    opacity: percent_to_alpha(overlay_cfg.opacity),
+                    locked: overlay_cfg.locked,
+                    muted,
+                    visibility,
+                }) {
+                    Ok(handle) => self.overlay = Some(handle),
+                    Err(e) => eprintln!("overlay failed: {e}"),
+                }
+            }
+        } else if let Some(mut handle) = self.overlay.take() {
+            handle.stop();
+        }
+
+        // Notifications.
+        if cfg.notifications.enabled {
+            let volume = cfg.notifications.volume as f32 / 100.0;
+            let output = if cfg.notifications.output.trim().is_empty() {
+                None
+            } else {
+                Some(cfg.notifications.output.clone())
+            };
+            self.notifier = Some(Notifier::new(output, volume));
+            let mute = SoundSpec::parse(&cfg.notifications.mute_sound).ok();
+            let unmute = SoundSpec::parse(&cfg.notifications.unmute_sound).ok();
+            self.notify_specs = match (mute, unmute) {
+                (Some(a), Some(b)) => Some((a, b)),
+                _ => None,
+            };
+        } else {
+            self.notifier = None;
+            self.notify_specs = None;
+        }
+    }
+
+    fn on_event(&mut self, event: HotkeyEvent) {
+        let pressed = event.state == HotkeyState::Pressed;
+        let Some(runner) = self.runners.get_mut(&event.id) else {
+            return;
+        };
+        let Some(result) = runner.edge(pressed) else {
+            return;
+        };
+        match result {
+            Ok(report) => {
+                if let Some(muted) = report.mic_muted {
+                    if self.last_mic != Some(muted) {
+                        self.apply_mic_state(muted, true);
+                    } else {
+                        self.last_mic = Some(muted);
+                    }
+                }
+            }
+            Err(e) => eprintln!("action error: {e}"),
+        }
+    }
+
+    fn run(mut self) {
+        let cfg = self.config.lock().unwrap().clone();
+        let spec = cfg.microphone.clone();
+        let initial_muted = match cfg.mute_mode {
+            MuteMode::PushToTalk => Some(true),
+            MuteMode::PushToMute => Some(false),
+            MuteMode::Toggle => match cfg.initial_state.as_str() {
+                "muted" => Some(true),
+                "unmuted" => Some(false),
+                _ => None,
+            },
+        };
+        if let Some(target) = initial_muted {
+            match audio::set_mute_any(Flow::Input, &spec, target) {
+                Ok(ep) => self.last_mic = ep.muted,
+                Err(e) => eprintln!("initial mute failed: {e}"),
+            }
+        } else if let Ok(ep) = audio::state_any(Flow::Input, &spec) {
+            self.last_mic = ep.muted;
+        }
+        self.apply_config();
+        if let Some(muted) = self.last_mic {
+            if let Some(overlay) = &self.overlay {
+                overlay.set_muted(muted);
+            }
+            self.post_state(muted);
+        }
+
+        while let Ok(message) = self.rx.recv() {
+            match message {
+                RtMsg::Hotkey(event) => self.on_event(event),
+                RtMsg::Apply => self.apply_config(),
+                RtMsg::External(muted) => {
+                    if self.last_mic != Some(muted) {
+                        self.apply_mic_state(muted, true);
+                    }
+                }
+                RtMsg::ToggleMute => {
+                    let spec = self.config.lock().unwrap().microphone.clone();
+                    match audio::toggle_mute_any(Flow::Input, &spec) {
+                        Ok(ep) => {
+                            if let Some(muted) = ep.muted {
+                                self.apply_mic_state(muted, true);
+                            }
+                        }
+                        Err(e) => eprintln!("toggle failed: {e}"),
+                    }
+                }
+                RtMsg::Quit => break,
+            }
+        }
+        self.hooks = None;
+        if let Some(mut overlay) = self.overlay.take() {
+            overlay.stop();
+        }
+    }
+}
+
+fn watcher_loop(config: Arc<Mutex<Config>>, tx: Sender<RtMsg>) {
+    let mut last: Option<bool> = None;
+    loop {
+        let spec = config.lock().unwrap().microphone.clone();
+        let muted = audio::state_any(Flow::Input, &spec)
+            .ok()
+            .and_then(|ep| ep.muted);
+        if let Some(muted) = muted {
+            if last != Some(muted) {
+                last = Some(muted);
+                if tx.send(RtMsg::External(muted)).is_err() {
+                    break;
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn create_tray_window() -> Result<HWND, String> {
+    unsafe {
+        let module = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
+        let instance = HINSTANCE(module.0);
+        let class_name: PCWSTR = w!("MicSwitchLiteTray");
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(tray_proc),
+            hInstance: instance,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        RegisterClassExW(&class);
+        CreateWindowExW(
+            Default::default(),
+            class_name,
+            w!("MicSwitchLite"),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW(tray) failed: {e}"))
+    }
+}
+
+/// Runs the tray application (blocks until exit).
+pub fn run(options: AppOptions) -> Result<(), String> {
+    // Single instance.
+    unsafe {
+        let mutex = CreateMutexW(None, true, w!("Local\\MicSwitchLite"))
+            .map_err(|e| format!("CreateMutexW failed: {e}"))?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = MessageBoxW(
+                None,
+                w!("MicSwitchLite is already running."),
+                w!("MicSwitchLite"),
+                MB_OK | MB_ICONWARNING,
+            );
+            return Ok(());
+        }
+        let _ = mutex;
+    }
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
+    let config_path = options
+        .config_path
+        .clone()
+        .unwrap_or_else(Config::default_path);
+    let mut config = Config::load_or_default(&config_path);
+    if let Ok(loaded) = Config::load(&config_path) {
+        config = loaded;
+    }
+    if !config_path.exists() {
+        let _ = config.save(&config_path);
+    }
+    let config = Arc::new(Mutex::new(config));
+
+    let icon_live = tray::make_icon(32, false).map_err(|e| format!("icon: {e}"))?;
+    let icon_muted = tray::make_icon(32, true).map_err(|e| format!("icon: {e}"))?;
+
+    let tray_hwnd = create_tray_window()?;
+
+    let initial_muted = {
+        let cfg = config.lock().unwrap();
+        audio::state_any(Flow::Input, &cfg.microphone)
+            .ok()
+            .and_then(|ep| ep.muted)
+            .unwrap_or(false)
+    };
+
+    let tray = TrayIcon::add(
+        tray_hwnd,
+        WM_APP_TRAY,
+        if initial_muted { icon_muted } else { icon_live },
+        if initial_muted {
+            "MicSwitchLite — microphone muted"
+        } else {
+            "MicSwitchLite — microphone live"
+        },
+    )
+    .map_err(|e| format!("tray: {e}"))?;
+
+    let (rt_tx, rt_rx) = mpsc::channel::<RtMsg>();
+    let runtime = Runtime::new(
+        rt_rx,
+        rt_tx.clone(),
+        Arc::clone(&config),
+        tray_hwnd.0 as isize,
+    );
+    let rt_thread = thread::Builder::new()
+        .name("runtime".to_string())
+        .spawn(move || runtime.run())
+        .map_err(|e| format!("runtime thread failed: {e}"))?;
+
+    let watcher_cfg = Arc::clone(&config);
+    let watcher_tx = rt_tx.clone();
+    let _watcher = thread::Builder::new()
+        .name("state-watcher".to_string())
+        .spawn(move || watcher_loop(watcher_cfg, watcher_tx))
+        .ok();
+
+    {
+        let mut guard = APP.lock().map_err(|_| "APP state poisoned")?;
+        *guard = Some(SendApp(Box::new(AppState {
+            config: Arc::clone(&config),
+            config_path: config_path.clone(),
+            tray,
+            icon_live,
+            icon_muted,
+            tray_hwnd,
+            hwnd_settings: None,
+            settings_ctx: None,
+            rt_tx,
+            rt_thread: Some(rt_thread),
+            mic_muted: initial_muted,
+        })));
+    }
+
+    let start_minimized = config.lock().unwrap().start_minimized;
+    if options.show_settings || !start_minimized {
+        show_settings_window();
+    }
+
+    if let Some(seconds) = options.max_seconds {
+        let hwnd_isize = tray_hwnd.0 as isize;
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(seconds));
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(hwnd_isize as *mut c_void)),
+                    WM_APP_STOP,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
+    let mut msg = MSG::default();
+    loop {
+        let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+        if ret.0 <= 0 {
+            break;
+        }
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_to_alpha_maps_ends_and_midpoint() {
+        assert_eq!(percent_to_alpha(0), 0);
+        assert_eq!(percent_to_alpha(100), 255);
+        assert_eq!(percent_to_alpha(50), 128);
+        assert_eq!(percent_to_alpha(200), 255);
+    }
+}

@@ -17,6 +17,10 @@ impl Modifiers {
         self.0
     }
 
+    pub const fn from_bits(bits: u8) -> Modifiers {
+        Modifiers(bits & 0x0F)
+    }
+
     pub const fn contains(self, other: Modifiers) -> bool {
         self.0 & other.0 == other.0
     }

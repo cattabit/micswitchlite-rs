@@ -81,14 +81,24 @@ pub struct ActionReport {
 /// volume thread for the volume actions.
 pub struct ActionRunner {
     action: Action,
+    /// Input endpoint spec: empty = default, "all" = every microphone, else id/name.
+    mic_spec: String,
+    /// Render endpoint spec: empty = default, "all", else id/name.
+    out_spec: String,
     volume_held: Arc<AtomicBool>,
     volume_thread: Option<JoinHandle<()>>,
 }
 
 impl ActionRunner {
     pub fn new(action: Action) -> Self {
+        Self::with_devices(action, String::new(), String::new())
+    }
+
+    pub fn with_devices(action: Action, mic_spec: String, out_spec: String) -> Self {
         Self {
             action,
+            mic_spec,
+            out_spec,
             volume_held: Arc::new(AtomicBool::new(false)),
             volume_thread: None,
         }
@@ -103,18 +113,32 @@ impl ActionRunner {
                 mic_muted: ep.muted,
             })
         };
+        let mic = self.mic_spec.clone();
+        let out = self.out_spec.clone();
         match self.action {
-            Action::MicToggle if pressed => Some(describe(audio::toggle_mute(Flow::Input, None))),
-            Action::MicMute if pressed => Some(describe(audio::set_mute(Flow::Input, None, true))),
-            Action::MicUnmute if pressed => {
-                Some(describe(audio::set_mute(Flow::Input, None, false)))
+            Action::MicToggle if pressed => {
+                Some(describe(audio::toggle_mute_any(Flow::Input, &mic)))
             }
-            Action::MicPushToTalk => Some(describe(audio::set_mute(Flow::Input, None, !pressed))),
-            Action::MicPushToMute => Some(describe(audio::set_mute(Flow::Input, None, pressed))),
-            Action::OutToggle if pressed => Some(describe(audio::toggle_mute(Flow::Output, None))),
-            Action::OutMute if pressed => Some(describe(audio::set_mute(Flow::Output, None, true))),
+            Action::MicMute if pressed => {
+                Some(describe(audio::set_mute_any(Flow::Input, &mic, true)))
+            }
+            Action::MicUnmute if pressed => {
+                Some(describe(audio::set_mute_any(Flow::Input, &mic, false)))
+            }
+            Action::MicPushToTalk => {
+                Some(describe(audio::set_mute_any(Flow::Input, &mic, !pressed)))
+            }
+            Action::MicPushToMute => {
+                Some(describe(audio::set_mute_any(Flow::Input, &mic, pressed)))
+            }
+            Action::OutToggle if pressed => {
+                Some(describe(audio::toggle_mute_any(Flow::Output, &out)))
+            }
+            Action::OutMute if pressed => {
+                Some(describe(audio::set_mute_any(Flow::Output, &out, true)))
+            }
             Action::OutUnmute if pressed => {
-                Some(describe(audio::set_mute(Flow::Output, None, false)))
+                Some(describe(audio::set_mute_any(Flow::Output, &out, false)))
             }
             Action::OutVolumeUp | Action::OutVolumeDown => Some(self.volume_edge(pressed)),
             _ => None,
@@ -130,12 +154,14 @@ impl ActionRunner {
                     _ => -VOLUME_STEP,
                 };
                 let held = Arc::clone(&self.volume_held);
+                let spec = self.out_spec.clone();
                 let handle = thread::Builder::new()
                     .name("volume-repeat".to_string())
                     .spawn(move || {
                         let keep_going = || held.load(Ordering::SeqCst);
                         if let Err(e) = audio::repeat_volume(
                             Flow::Output,
+                            &spec,
                             delta,
                             Duration::from_millis(VOLUME_REPEAT_MS),
                             keep_going,
@@ -155,7 +181,7 @@ impl ActionRunner {
             if let Some(handle) = self.volume_thread.take() {
                 let _ = handle.join();
             }
-            audio::state(Flow::Output, None).map(|ep| ActionReport {
+            audio::state_any(Flow::Output, &self.out_spec).map(|ep| ActionReport {
                 line: format!("volume stopped at {}", ep.describe()),
                 mic_muted: None,
             })

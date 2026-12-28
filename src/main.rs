@@ -1,9 +1,14 @@
 mod action;
+mod app;
 mod audio;
+mod autostart;
+mod config;
 mod hotkey;
 mod inject;
 mod overlay;
+mod settings;
 mod sound;
+mod tray;
 
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -38,6 +43,9 @@ USAGE:
                           [--muted] [--visibility always|never|when-muted|when-unmuted]
                           [--max-seconds N]
     micswitchlite inject --key <gesture> [--hold-ms <ms>]
+    micswitchlite capture [--max-seconds <N>]
+
+    micswitchlite [app] [--config <path>] [--show] [--max-seconds <N>]
 
     micswitchlite --version | --help
 
@@ -57,7 +65,12 @@ or a path to a PCM/IEEE-float .wav file. `overlay` shows the always-on-top
 indicator (rasterized in code: red slash = muted, blinking green dot = live,
 drag to move, drag the bottom-right corner to resize, double-click to lock /
 unlock click-through); in `listen` add `--overlay` to follow the microphone
-state. `inject` sends synthetic input, useful to test `listen`.
+state. `inject` sends synthetic input, useful to test `listen`; `capture`
+waits for the next key/mouse gesture and prints it. Running without arguments
+(or `app`) starts the tray application: settings window, tray icon, global
+hotkeys, overlay and notification sounds configured from
+`%APPDATA%\MicSwitchLite\config.json` (`--config <path>` overrides the file,
+`--show` opens the settings window, `--max-seconds N` auto-exits).
 "#;
 
 #[derive(Debug, PartialEq)]
@@ -93,6 +106,9 @@ enum Cmd {
     Inject {
         gesture: String,
         hold_ms: u64,
+    },
+    Capture {
+        timeout_seconds: u64,
     },
     Help,
     Version,
@@ -177,6 +193,7 @@ enum Kind {
     Listen,
     Overlay,
     Inject,
+    Capture,
     Help,
     Version,
 }
@@ -367,6 +384,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                         "listen" | "daemon" => kind = Some(Kind::Listen),
                         "overlay" => kind = Some(Kind::Overlay),
                         "inject" => kind = Some(Kind::Inject),
+                        "capture" => kind = Some(Kind::Capture),
                         "volume" | "vol" => {
                             i += 1;
                             let raw = argv.get(i).ok_or("volume requires a value 0-100")?;
@@ -480,6 +498,9 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             HotkeyGesture::parse(&gesture)?;
             Cmd::Inject { gesture, hold_ms }
         }
+        Kind::Capture => Cmd::Capture {
+            timeout_seconds: max_seconds.unwrap_or(5),
+        },
     };
     if positionals.len() != expected_positionals {
         return Err(format!(
@@ -520,27 +541,32 @@ fn run(args: Args) -> Result<(), String> {
             Ok(())
         }
         Cmd::State => {
-            let ep = audio::state(args.flow, args.device.as_deref())?;
+            let spec = args.device.as_deref().unwrap_or("");
+            let ep = audio::state_any(args.flow, spec)?;
             println!("{}", format_endpoint(&ep));
             Ok(())
         }
         Cmd::Mute => {
-            let ep = audio::set_mute(args.flow, args.device.as_deref(), true)?;
+            let spec = args.device.as_deref().unwrap_or("");
+            let ep = audio::set_mute_any(args.flow, spec, true)?;
             println!("{}", format_endpoint(&ep));
             Ok(())
         }
         Cmd::Unmute => {
-            let ep = audio::set_mute(args.flow, args.device.as_deref(), false)?;
+            let spec = args.device.as_deref().unwrap_or("");
+            let ep = audio::set_mute_any(args.flow, spec, false)?;
             println!("{}", format_endpoint(&ep));
             Ok(())
         }
         Cmd::Toggle => {
-            let ep = audio::toggle_mute(args.flow, args.device.as_deref())?;
+            let spec = args.device.as_deref().unwrap_or("");
+            let ep = audio::toggle_mute_any(args.flow, spec)?;
             println!("{}", format_endpoint(&ep));
             Ok(())
         }
         Cmd::Volume(v) => {
-            let ep = audio::set_volume(args.flow, args.device.as_deref(), v as f32 / 100.0)?;
+            let spec = args.device.as_deref().unwrap_or("");
+            let ep = audio::set_volume_any(args.flow, spec, v as f32 / 100.0)?;
             println!("{}", format_endpoint(&ep));
             Ok(())
         }
@@ -592,6 +618,14 @@ fn run(args: Args) -> Result<(), String> {
             let gesture = HotkeyGesture::parse(&gesture)?;
             inject::send(gesture, hold_ms)?;
             println!("injected {gesture} (hold {hold_ms} ms)");
+            Ok(())
+        }
+        Cmd::Capture { timeout_seconds } => {
+            match hotkey::capture::capture(Duration::from_secs(timeout_seconds)) {
+                Ok(Some(gesture)) => println!("captured: {gesture}"),
+                Ok(None) => println!("capture: cancelled/timeout"),
+                Err(e) => return Err(e),
+            }
             Ok(())
         }
     }
@@ -780,6 +814,33 @@ fn run_listen(opts: ListenOptions<'_>) -> Result<(), String> {
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.is_empty() || argv[0] == "app" {
+        let mut options = app::AppOptions::default();
+        let mut i = if argv.is_empty() { 0 } else { 1 };
+        while i < argv.len() {
+            match argv[i].as_str() {
+                "--config" => {
+                    i += 1;
+                    options.config_path = argv.get(i).map(std::path::PathBuf::from);
+                }
+                "--show" => options.show_settings = true,
+                "--max-seconds" => {
+                    i += 1;
+                    options.max_seconds = argv.get(i).and_then(|v| v.parse::<u64>().ok());
+                }
+                other => {
+                    eprintln!("app: unknown argument: {other}");
+                    std::process::exit(2);
+                }
+            }
+            i += 1;
+        }
+        if let Err(e) = app::run(options) {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let args = match parse(&argv) {
         Ok(a) => a,
         Err(e) => {

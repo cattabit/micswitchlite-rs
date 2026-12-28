@@ -296,13 +296,14 @@ pub fn set_volume(flow: Flow, spec: Option<&str>, scalar: f32) -> Result<Endpoin
 /// final scalar volume.
 pub fn repeat_volume(
     flow: Flow,
+    spec: &str,
     delta: f32,
     interval: std::time::Duration,
     keep_going: impl Fn() -> bool,
 ) -> Result<f32, String> {
     let _com = ComApartment::init()?;
     let en = enumerator()?;
-    let target = resolve(&en, flow, None)?;
+    let target = resolve(&en, flow, single_spec(spec))?;
     let volume = endpoint_volume(&target.device)?;
     let mut current = unsafe { volume.GetMasterVolumeLevelScalar() }
         .map_err(|e| format!("failed to read volume: {e}"))?;
@@ -322,4 +323,168 @@ pub fn repeat_volume(
         }
     }
     Ok(current)
+}
+
+/// True when `spec` means "every active endpoint of the flow".
+pub fn is_all(spec: &str) -> bool {
+    spec.trim().eq_ignore_ascii_case("all")
+}
+
+/// Maps a config spec to the single-endpoint resolver argument:
+/// empty / "default" => None, otherwise Some(spec).
+pub fn single_spec(spec: &str) -> Option<&str> {
+    let s = spec.trim();
+    if s.is_empty() || s.eq_ignore_ascii_case("default") {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+fn active_devices(en: &IMMDeviceEnumerator, flow: Flow) -> Result<Vec<IMMDevice>, String> {
+    let collection = unsafe { en.EnumAudioEndpoints(flow.data_flow(), DEVICE_STATE_ACTIVE) }
+        .map_err(|e| format!("EnumAudioEndpoints failed: {e}"))?;
+    let count = unsafe { collection.GetCount() }.map_err(|e| format!("GetCount failed: {e}"))?;
+    let mut devices = Vec::with_capacity(count as usize);
+    for index in 0..count {
+        devices.push(
+            unsafe { collection.Item(index) }.map_err(|e| format!("Item({index}) failed: {e}"))?,
+        );
+    }
+    Ok(devices)
+}
+
+fn all_endpoint(
+    flow: Flow,
+    devices_count: usize,
+    muted: Option<bool>,
+    volume: Option<f32>,
+) -> Endpoint {
+    let label = match flow {
+        Flow::Input => "microphones",
+        Flow::Output => "output devices",
+    };
+    Endpoint {
+        id: "all".to_string(),
+        name: format!("All {label} ({devices_count})"),
+        is_default: false,
+        muted,
+        volume,
+    }
+}
+
+/// State of an endpoint spec; "all" aggregates every active endpoint of the flow.
+pub fn state_any(flow: Flow, spec: &str) -> Result<Endpoint, String> {
+    if is_all(spec) {
+        let _com = ComApartment::init()?;
+        let en = enumerator()?;
+        let devices = active_devices(&en, flow)?;
+        if devices.is_empty() {
+            return Err(format!("no active {} endpoints", flow.label()));
+        }
+        let mut muted_any = false;
+        let mut volume = None;
+        for device in &devices {
+            if let Ok(vol) = endpoint_volume(device) {
+                if let Ok(muted) = unsafe { vol.GetMute() } {
+                    if muted.as_bool() {
+                        muted_any = true;
+                    }
+                }
+                if volume.is_none() {
+                    volume = unsafe { vol.GetMasterVolumeLevelScalar() }.ok();
+                }
+            }
+        }
+        return Ok(all_endpoint(flow, devices.len(), Some(muted_any), volume));
+    }
+    state(flow, single_spec(spec))
+}
+
+/// Sets mute on every active endpoint ("all") or on a single one.
+pub fn set_mute_any(flow: Flow, spec: &str, muted: bool) -> Result<Endpoint, String> {
+    if is_all(spec) {
+        let _com = ComApartment::init()?;
+        let en = enumerator()?;
+        let devices = active_devices(&en, flow)?;
+        if devices.is_empty() {
+            return Err(format!("no active {} endpoints", flow.label()));
+        }
+        let mut ok = 0usize;
+        let mut last_err = None;
+        let mut volume = None;
+        for device in &devices {
+            match endpoint_volume(device) {
+                Ok(vol) => match unsafe { vol.SetMute(muted, NO_EVENT) } {
+                    Ok(()) => {
+                        ok += 1;
+                        if volume.is_none() {
+                            volume = unsafe { vol.GetMasterVolumeLevelScalar() }.ok();
+                        }
+                    }
+                    Err(e) => last_err = Some(format!("SetMute failed: {e}")),
+                },
+                Err(e) => last_err = Some(e),
+            }
+        }
+        if ok == 0 {
+            return Err(last_err.unwrap_or_else(|| "failed to set mute".to_string()));
+        }
+        return Ok(all_endpoint(flow, devices.len(), Some(muted), volume));
+    }
+    set_mute(flow, single_spec(spec), muted)
+}
+
+/// Toggles mute: for "all", mutes everything unless something is muted, in
+/// which case everything gets unmuted.
+pub fn toggle_mute_any(flow: Flow, spec: &str) -> Result<Endpoint, String> {
+    if is_all(spec) {
+        let current = state_any(flow, "all")?;
+        let target = !current.muted.unwrap_or(false);
+        set_mute_any(flow, "all", target)
+    } else {
+        toggle_mute(flow, single_spec(spec))
+    }
+}
+
+/// Sets volume on every active endpoint ("all") or on a single one.
+pub fn set_volume_any(flow: Flow, spec: &str, scalar: f32) -> Result<Endpoint, String> {
+    if is_all(spec) {
+        let scalar = scalar.clamp(0.0, 1.0);
+        let _com = ComApartment::init()?;
+        let en = enumerator()?;
+        let devices = active_devices(&en, flow)?;
+        if devices.is_empty() {
+            return Err(format!("no active {} endpoints", flow.label()));
+        }
+        let mut ok = 0usize;
+        let mut last_err = None;
+        let mut muted_any = false;
+        for device in &devices {
+            match endpoint_volume(device) {
+                Ok(vol) => match unsafe { vol.SetMasterVolumeLevelScalar(scalar, NO_EVENT) } {
+                    Ok(()) => {
+                        ok += 1;
+                        if let Ok(muted) = unsafe { vol.GetMute() } {
+                            if muted.as_bool() {
+                                muted_any = true;
+                            }
+                        }
+                    }
+                    Err(e) => last_err = Some(format!("SetMasterVolumeLevelScalar failed: {e}")),
+                },
+                Err(e) => last_err = Some(e),
+            }
+        }
+        if ok == 0 {
+            return Err(last_err.unwrap_or_else(|| "failed to set volume".to_string()));
+        }
+        return Ok(all_endpoint(
+            flow,
+            devices.len(),
+            Some(muted_any),
+            Some(scalar),
+        ));
+    }
+    set_volume(flow, single_spec(spec), scalar)
 }

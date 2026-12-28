@@ -4,7 +4,7 @@ Lightweight Windows microphone mute/unmute utility. Independent reimplementation
 inspired by [iXab3r/MicSwitch](https://github.com/iXab3r/MicSwitch) (no code or
 assets taken from it).
 
-**Status:** stages 1–4 done — Core Audio CLI, global hotkeys, WAV notification sounds and the always-on-top overlay (still a CLI prototype, no tray/settings UI yet). Release binary ~0.42 MB.
+**Status:** stages 1–5 done — full tray application: settings window, tray icon, global hotkeys, WAV notification sounds, overlay, JSON config, autostart, single instance, "all microphones" mode. Release binary ~0.58 MB.
 
 ## Current capabilities
 
@@ -32,6 +32,18 @@ assets taken from it).
   drag the bottom-right quadrant to resize (24–300 px, square), double-click
   toggles click-through lock (WS_EX_TRANSPARENT); opacity via constant alpha;
   visibility modes always / never / when-muted / when-unmuted.
+- Tray application (`micswitchlite` without arguments, or `app`): single
+  instance (named mutex), tray icon generated from the same rasterized glyph
+  with state tooltip and menu (Show main window / Mute-Unmute / Exit app),
+  raw-Win32 settings window with auto-apply (device combos, mute-mode radios,
+  hotkey capture buttons, advanced and output hotkeys, notification sounds
+  with Play preview, overlay controls, output control, minimize-on-close,
+  start-minimized, run-at-login), JSON config in `%APPDATA%\MicSwitchLite\
+  config.json` (atomic write, defaults for missing fields, validation),
+  autostart via `HKCU\...\Run`, microphone state polling (500 ms) so external
+  changes from Windows sound settings / other tools keep tray, overlay and
+  settings window in sync, and an "all microphones" target that applies
+  mute/volume to every active input endpoint.
 - Pure Win32 via the `windows` crate: COM is initialized per call (STA), only
   system DLLs are imported (no runtime dependencies).
 
@@ -60,12 +72,22 @@ micswitchlite overlay [--pos X,Y] [--size PX] [--opacity 0-100] [--locked]
                       [--muted] [--visibility always|never|when-muted|when-unmuted]
                       [--max-seconds N]
 micswitchlite inject --key "Ctrl+Shift+M" [--hold-ms 100]
+micswitchlite capture [--max-seconds N]
+
+micswitchlite [app] [--config <path>] [--show] [--max-seconds N]
 ```
 
 `overlay` shows the always-on-top indicator; without `--pos` it appears in the
 top-right corner of the primary screen. In `listen`, `--overlay` makes the
 indicator follow the microphone state. Double-click toggles click-through
-lock (unlock it again via the upcoming settings window/CLI).
+lock (unlock it again via the "Lock overlay" checkbox in the settings window).
+
+Running `micswitchlite` with no arguments (or `app`) starts the tray
+application with the settings window, hotkeys, overlay and sounds configured
+from `%APPDATA%\MicSwitchLite\config.json`; `--config <path>` overrides the
+config file, `--show` opens the settings window, `--max-seconds N` exits
+automatically (useful for tests). All settings apply immediately as you edit
+them in the window.
 
 `<sound>` is `beep:<freq_hz>[:<ms>]` (built-in synthesized tone) or a path to a
 PCM/IEEE-float `.wav` file. With `--notify` (or any `--notify-*` sound flag) a
@@ -102,9 +124,9 @@ Release profile is tuned for size (`opt-level = "z"`, LTO, strip, panic=abort).
 
 ## Planned (see SPEC.md)
 
-Tray icon, settings window in raw Win32, config JSON, autostart, "all
-microphones" mode, overlay "output volume" HUD; later: GitHub Releases updater
-and SignPath Foundation signing.
+Output volume HUD in the overlay, custom icon files, file logging; later:
+GitHub Releases updater, SignPath Foundation signing and the CI/release
+pipeline.
 
 ## License
 

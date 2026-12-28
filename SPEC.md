@@ -15,7 +15,7 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 | Hotkeys | Low-level hooks `WH_KEYBOARD_LL` + `WH_MOUSE_LL`; Click (toggle) and Hold; suppress; ignore modifiers; XButton1/2; separate hotkeys per action (main set + output set) |
 | Notifications | WAV only (own tones synthesized in-project, custom files allowed); playback via WASAPI shared mode on selected `IMMDevice`; per-playback volume by sample scaling; no MP3 |
 | Overlay | Own layered topmost window; lock = click-through; opacity; drag/resize; visibility Always/Never/WhenMuted/WhenUnmuted; `.ico`/`.png` icons only, no GIF; "live" indicator = blinking own icon drawn by app |
-| Tray | `Shell_NotifyIcon`, state icon + menu (Show / Exit) |
+| Tray | `Shell_NotifyIcon`, state icon + menu (Show / Mute-Unmute / Exit) |
 | Settings UI | Raw Win32 controls + hotkey recorder |
 | Config | Own JSON in `%APPDATA%\MicSwitchLite\config.json`; no import of old MicSwitch config |
 | Autostart | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
@@ -29,18 +29,18 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 ## Feature parity checklist (target)
 
 - [x] Core Audio: enumerate endpoints, mute/unmute/toggle, volume read/set (MVP CLI)
-- [ ] "All microphones" virtual target (apply mute + volume to every input, including hot-plugged)
-- [ ] React to external state changes and device hot-plug (`IMMNotificationClient`, endpoint volume callback)
-- [ ] Output device control: mute/unmute/toggle + volume up/down while held (actions + hotkeys done, wiring to config/UI pending)
+- [x] "All microphones" virtual target (apply mute + volume to every active input; newly plugged devices are picked up by the next operation)
+- [ ] React to external state changes and device hot-plug (`IMMNotificationClient`, endpoint volume callback) — partial: 500 ms state polling syncs external mute changes; COM notification client for instant events / device hot-plug not wired yet
+- [x] Output device control: mute/unmute/toggle + volume up/down while held (config + settings UI + runtime wiring done)
 - [x] Global hotkeys: toggle / push-to-talk / push-to-mute, suppress key, ignore modifiers, XButtons (engine + hooks done; CLI `listen`/`inject`)
 - [x] Separate hotkeys per action (toggle, mute, unmute, PTT, PTM, output actions) at engine level; "advanced hotkeys" toggle and list UI pending
 - [x] WAV notifications on mute/unmute, built-in tones, custom file, volume, output device selector (core done: synth/WAV/WASAPI/Notifier + CLI `play` and `--notify*`; the "play" button and settings UI come with the window)
 - [x] Overlay window: icon by state, blinking live indicator, opacity, move/resize, lock (click-through), visibility modes (own SDF-rasterized glyph, no GIF; custom icon files / reset position pending the settings stage)
 - [ ] Output volume HUD in overlay for 2 s after change
-- [ ] Tray icon by state, context menu, minimize on close, start minimized
-- [ ] Settings window: device pickers (with offline warning), sliders, radios, hotkey editors, icon pickers
-- [ ] Config persistence + defaults + validation
-- [ ] Autostart toggle, single instance
+- [x] Tray icon by state, context menu (Show / Mute-Unmute / Exit), minimize on close, start minimized
+- [x] Settings window: device pickers, sliders, radios, hotkey capture buttons + clear, notification preview, auto-apply (own icon pickers/custom icon files not implemented)
+- [x] Config persistence + defaults + validation (JSON, atomic write, serde defaults, validate())
+- [x] Autostart toggle, single instance
 - [ ] Logging to file
 - [ ] Size gate <= 3 MB, smoke metrics (start/RSS)
 
