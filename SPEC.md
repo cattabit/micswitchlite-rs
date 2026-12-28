@@ -53,7 +53,7 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 | 2 | Hotkeys: hook thread, gesture parser, Click/Hold, suppress, mouse XButtons; full hotkey set + output-volume hotkeys | 8–14 h |
 | 3 | WAV notifications (own tones) + WASAPI playback to selected endpoint | 6–10 h |
 | 4 | Overlay window (layered, drag/resize/lock, visibility modes, blink, custom icons) | 8–14 h |
-| 5 | Main settings window (raw Win32), tray, config JSON, autostart, single instance, "all microphones" | 10–16 h |
+| 5 | Main settings window (raw Win32), tray, config JSON, autostart, single instance, "all microphones" | done |
 | 6 | Updater (GitHub Releases via WinHTTP), packaging, CI/release pipeline, size metrics | 4–8 h |
 | 7 | Integration tests on VM (SendInput/LL hook, VB-Cable), edge cases (sleep/resume, DPI, multi-monitor), polish | 6–10 h |
 
