@@ -1,0 +1,68 @@
+# SPEC — micswitchlite-rs
+
+Independent lightweight reimplementation of MicSwitch's feature set for Windows.
+Not a clone: own code, own config format, own icons/sounds, no imported settings.
+
+## Fixed decisions
+
+| Item | Decision |
+|---|---|
+| Language / UI | Rust + `windows` crate, raw Win32 (no GUI framework) |
+| Target metrics | exe <= 3 MB (goal 1.5 MB), idle RSS < 15 MB, start < 60 ms |
+| Architecture | single exe, no plugins/DI; UI thread (windows + hooks), audio thread (COM STA) |
+| Audio | Core Audio: `IMMDeviceEnumerator`, `IMMNotificationClient`, `IAudioEndpointVolume` |
+| Mute modes | ToggleMute, PushToTalk, PushToMute; initial state Any/Mute/Unmute |
+| Hotkeys | Low-level hooks `WH_KEYBOARD_LL` + `WH_MOUSE_LL`; Click (toggle) and Hold; suppress; ignore modifiers; XButton1/2; separate hotkeys per action (main set + output set) |
+| Notifications | WAV only (own tones synthesized in-project, custom files allowed); playback via WASAPI shared mode on selected `IMMDevice`; per-playback volume by sample scaling; no MP3 |
+| Overlay | Own layered topmost window; lock = click-through; opacity; drag/resize; visibility Always/Never/WhenMuted/WhenUnmuted; `.ico`/`.png` icons only, no GIF; "live" indicator = blinking own icon drawn by app |
+| Tray | `Shell_NotifyIcon`, state icon + menu (Show / Exit) |
+| Settings UI | Raw Win32 controls + hotkey recorder |
+| Config | Own JSON in `%APPDATA%\MicSwitchLite\config.json`; no import of old MicSwitch config |
+| Autostart | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
+| Single instance | Named mutex |
+| Updater | Last stage: own WinHTTP updater against GitHub Releases (`latest/download/version.txt`, `latest/download/<exe>`, sha256 check, rename-on-exit swap) |
+| Signing | None for v1; free path only — SignPath Foundation after public release; own SHA-256 in releases until then |
+| CI | MVP: local build/test on dev machine. Final: GitHub Actions (public repo) + one Windows VM for audio/hook integration tests |
+| Repo name | `micswitchlite-rs` (Forgejo origin; GitHub mirror/public later) |
+| License | MIT (own code). No code, icons, sounds or docs copied from upstream; upstream is archived, unlicensed (all rights reserved), .NET 6 EOL |
+
+## Feature parity checklist (target)
+
+- [x] Core Audio: enumerate endpoints, mute/unmute/toggle, volume read/set (MVP CLI)
+- [ ] "All microphones" virtual target (apply mute + volume to every input, including hot-plugged)
+- [ ] React to external state changes and device hot-plug (`IMMNotificationClient`, endpoint volume callback)
+- [ ] Global hotkeys: toggle / push-to-talk / push-to-mute, suppress key, ignore modifiers, XButtons
+- [ ] Separate hotkeys: mute only, unmute only, toggle, PTT, PTM; enable/disable "advanced hotkeys"
+- [ ] Output device control: mute/unmute/toggle + volume up/down while held
+- [ ] WAV notifications on mute/unmute, built-in tones, custom file, volume, play button, output device selector
+- [ ] Overlay window: icon by state, blinking live indicator, opacity, move/resize, lock (click-through), visibility modes, custom icons, reset position
+- [ ] Output volume HUD in overlay for 2 s after change
+- [ ] Tray icon by state, context menu, minimize on close, start minimized
+- [ ] Settings window: device pickers (with offline warning), sliders, radios, hotkey editors, icon pickers
+- [ ] Config persistence + defaults + validation
+- [ ] Autostart toggle, single instance
+- [ ] Logging to file
+- [ ] Size gate <= 3 MB, smoke metrics (start/RSS)
+
+## Work plan (phases)
+
+| # | Phase | Est. |
+|---|---|---|
+| 0 | Spec & decisions (this document) | done |
+| 1 | Core Audio skeleton + CLI (list/state/mute/unmute/toggle/volume) + tests | ~done (MVP) |
+| 2 | Hotkeys: hook thread, gesture parser, Click/Hold, suppress, mouse XButtons; full hotkey set + output-volume hotkeys | 8–14 h |
+| 3 | WAV notifications (own tones) + WASAPI playback to selected endpoint | 6–10 h |
+| 4 | Overlay window (layered, drag/resize/lock, visibility modes, blink, custom icons) | 8–14 h |
+| 5 | Main settings window (raw Win32), tray, config JSON, autostart, single instance, "all microphones" | 10–16 h |
+| 6 | Updater (GitHub Releases via WinHTTP), packaging, CI/release pipeline, size metrics | 4–8 h |
+| 7 | Integration tests on VM (SendInput/LL hook, VB-Cable), edge cases (sleep/resume, DPI, multi-monitor), polish | 6–10 h |
+
+## Known constraints / pitfalls
+
+- Low-level hooks require a message loop on the installing thread; callback must
+  be < ~300 ms (only match + post message to audio thread).
+- LL hooks do not see secure desktop (UAC, Ctrl+Alt+Del, lock screen).
+- COM: STA; endpoints can disappear (hot-unplug) - all calls fallible.
+- Overlay: multi-monitor + DPI awareness; restore position only if the monitor exists.
+- No admin rights required by the app; no UAC prompt.
+- Unsigned exe: SmartScreen "Run anyway" expected until SignPath signing is set up.
