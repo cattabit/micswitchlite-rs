@@ -3,6 +3,20 @@
 All notable changes to MicSwitchLite are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] — 2026-12-29
+
+### Fixed
+
+- **MSVC release exe no longer requires `VCRUNTIME140.dll`.** The MSVC target
+  dynamically links the C runtime by default, so the release asset imported
+  `VCRUNTIME140.dll` (comes with the VC++ Redistributable, not guaranteed on a
+  clean Windows install; the Windows 10/11 built-in UCRT only covers
+  `api-ms-win-crt-*`). `.cargo/config.toml` now sets
+  `-C target-feature=+crt-static` for `x86_64-pc-windows-msvc`, so the MSVC
+  build imports only DLLs that ship with Windows, like the GNU build.
+
+[0.2.1]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.2.1
+
 ## [0.2.0] — 2026-12-29
 
 ### Added

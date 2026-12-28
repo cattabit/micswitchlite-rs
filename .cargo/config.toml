@@ -1,0 +1,5 @@
+# Static C runtime for MSVC builds: the release exe then imports only OS
+# DLLs (no VCRUNTIME140.dll / VC++ Redistributable needed on user machines),
+# matching the self-contained GNU build. CI builds the MSVC target.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
