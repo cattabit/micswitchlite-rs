@@ -369,6 +369,8 @@ Done in 0.3.0 (UI/UX feedback round):
 
 Next:
 
+- Esc in the settings window minimizes it (same as Close with minimize-on-close;
+  hotkey capture keeps owning Esc while it is active).
 - "Hide when minimized": drop the taskbar button while minimized; restore the
   window from the tray icon.
 - Hover tooltips explaining every setting (localized, native tooltip control).

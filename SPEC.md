@@ -64,6 +64,7 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 
 ## Next up
 
+- [ ] **Esc minimizes the settings window**: pressing Esc inside the settings window minimizes (hides) it, like the Close button with "minimize on close" — handy after a keyboard-only navigation pass; must not cancel hotkey capture (capture already owns Esc while active).
 - [ ] **"Hide when minimized" option**: when the settings window is minimized, remove its taskbar button (hide the window, drop it from the taskbar/Alt-Tab); bring it back only through the tray icon (tray Show / double-click). A config flag plus a checkbox in the "Application" group.
 - [ ] **Tooltips for every setting**: add a hover tooltip (native `TOOLTIPS_CLASS` control, `TTF_SUBCLASS`) explaining what each setting does, localized in all 18 UI languages — checkboxes, radios, combos, sliders and sound-format fields.
 - [ ] **Keyboard-only navigation, tested**: verify every control can be reached sequentially with Tab in a sensible order (group boxes excluded, radios as a single tab stop with arrow keys), that Space toggles checkboxes/radios, arrows move sliders/combos, and add an integration check that walks the focus through all tab stops.
