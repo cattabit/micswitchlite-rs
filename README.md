@@ -378,7 +378,10 @@ Next:
 - Localize the updater dialogs
 - Custom icon files as an alternative to the rasterized glyph
 - Code signing via SignPath Foundation
-- Integration test pass on a clean Windows VM (VB-Cable loopback for audio)
+
+Verified on a clean Windows 10 1903 VM (VB-Cable loopback, no VC++
+Redistributable installed): `scripts/integration-tests.ps1` → **53 passed,
+0 failed, 0 skipped** with the MSVC release asset.
 
 ## License
 

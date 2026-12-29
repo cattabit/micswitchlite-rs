@@ -68,7 +68,8 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 - [ ] **Tooltip for the sound spec format** in the settings window (`When muted:` / `When un-muted:` fields): explain `beep:440:90` — `beep:<frequency Hz>:<duration ms>` (e.g. tone 440 Hz = A4, duration 90 ms), plus the WAV/`@file` form.
 - [ ] Localize the updater dialogs (still English)
 - [ ] Custom icon files as an alternative to the rasterized glyph
-- [ ] Clean-VM integration test pass (VB-Cable loopback), SignPath signing
+- [x] Clean-VM integration test pass (Windows 10 1903 VM, VB-Cable loopback, 0.3.0 MSVC asset without VC++ Redistributable): 53 passed / 0 failed / 0 skipped
+- [ ] SignPath signing
 
 ## Work plan (phases)
 
