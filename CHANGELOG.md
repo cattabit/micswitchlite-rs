@@ -3,6 +3,23 @@
 All notable changes to MicSwitchLite are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.4] — 2026-12-30
+
+### Fixed
+
+- **Settings tooltips now actually appear on hover.** Two causes:
+  - The executable had no application manifest declaring Common Controls
+    v6, so Windows loaded comctl32 v5 and `TTM_ADDTOOLW` failed for every
+    control (the tooltip control had zero tools registered). `build.rs` now
+    embeds a manifest with the `Microsoft.Windows.Common-Controls` 6.0
+    dependency (plus `asInvoker` and supported-OS entries).
+  - The message loop passed every message to `IsDialogMessageW`, including
+    mouse messages, which prevented the tooltip control's `TTF_SUBCLASS`
+    hover from ever firing. Only keyboard messages now go to the dialog
+    manager (Tab/arrows/Space/Esc/Enter still work as before).
+
+[0.4.4]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.4
+
 ## [0.4.3] — 2026-12-29
 
 ### Changed

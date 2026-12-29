@@ -14,7 +14,36 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
+const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="MicSwitchLite" version="@VERSION@" processorArchitecture="*"/>
+  <description>MicSwitchLite</description>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}"/>
+      <supportedOS Id="{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}"/>
+      <supportedOS Id="{35138b9a-5d96-4fbd-8e2d-a2440225f93a}"/>
+      <supportedOS Id="{e2011457-1546-43c5-a5fe-008deee3d3f0}"/>
+    </application>
+  </compatibility>
+</assembly>
+"#;
+
 const RC_TEMPLATE: &str = r#"1 ICON "micswitchlite.ico"
+1 24 "micswitchlite.manifest"
 
 1 VERSIONINFO
 FILEVERSION @VERSION_COMMA@
@@ -104,6 +133,15 @@ fn main() {
         out_dir.join("micswitchlite.ico"),
     )
     .expect("copy icon");
+    let manifest_path = out_dir.join("micswitchlite.manifest");
+    fs::write(
+        &manifest_path,
+        MANIFEST.replace(
+            "@VERSION@",
+            &format!("{}.{}.{}.0", nums[0], nums[1], nums[2]),
+        ),
+    )
+    .expect("write manifest");
     let rc_path = out_dir.join("micswitchlite.rc");
     fs::write(&rc_path, rc).expect("write rc");
 

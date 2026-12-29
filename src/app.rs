@@ -24,8 +24,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HICON,
     IDC_ARROW, IDYES, IsChild, IsDialogMessageW, LoadCursorW, MB_ICONINFORMATION, MB_ICONQUESTION,
     MB_ICONWARNING, MB_OK, MB_YESNO, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SetForegroundWindow, TranslateMessage, WM_COMMAND, WM_CONTEXTMENU,
-    WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_POWERBROADCAST, WM_RBUTTONUP,
+    RegisterClassExW, SetForegroundWindow, TranslateMessage, WM_CHAR, WM_COMMAND, WM_CONTEXTMENU,
+    WM_DEADCHAR, WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE,
+    WM_POWERBROADCAST, WM_RBUTTONUP, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
     WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{PCWSTR, w};
@@ -1272,15 +1273,32 @@ pub fn run(options: AppOptions) -> Result<(), String> {
             break;
         }
         // Keyboard navigation (Tab / Shift+Tab / arrows / Space / Esc / Enter)
-        // for the settings window through the standard dialog manager.
-        let settings_hwnd = APP
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().and_then(|app| app.hwnd_settings));
-        if let Some(settings) = settings_hwnd {
-            let belongs = msg.hwnd == settings || unsafe { IsChild(settings, msg.hwnd).as_bool() };
-            if belongs && unsafe { IsDialogMessageW(settings, &msg).as_bool() } {
-                continue;
+        // for the settings window through the standard dialog manager. Only
+        // keyboard messages may go to IsDialogMessageW: feeding it mouse
+        // messages as well prevents the tooltip control's TTF_SUBCLASS from
+        // ever seeing the hover and the tooltips stay invisible.
+        let is_keyboard = matches!(
+            msg.message,
+            WM_KEYDOWN
+                | WM_KEYUP
+                | WM_CHAR
+                | WM_DEADCHAR
+                | WM_SYSKEYDOWN
+                | WM_SYSKEYUP
+                | WM_SYSCHAR
+                | WM_SYSDEADCHAR
+        );
+        if is_keyboard {
+            let settings_hwnd = APP
+                .lock()
+                .ok()
+                .and_then(|guard| guard.as_ref().and_then(|app| app.hwnd_settings));
+            if let Some(settings) = settings_hwnd {
+                let belongs =
+                    msg.hwnd == settings || unsafe { IsChild(settings, msg.hwnd).as_bool() };
+                if belongs && unsafe { IsDialogMessageW(settings, &msg).as_bool() } {
+                    continue;
+                }
             }
         }
         unsafe {

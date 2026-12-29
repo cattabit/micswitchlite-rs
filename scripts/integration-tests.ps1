@@ -56,6 +56,11 @@ public static class It {
         var sb = new StringBuilder(512); GetWindowTextW(h, sb, 512); return sb.ToString();
     }
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr h, bool altTab);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -550,6 +555,42 @@ try {
         # --- keyboard-only navigation, tooltips, Esc, hide-when-minimized, state toast, icons
         $tip = [It]::FindOwnedClass($sw, "tooltips_class32")
         Check "settings window owns a native tooltip control" ($tip -ne [IntPtr]::Zero)
+        $toolCount = if ($tip -ne [IntPtr]::Zero) { [It]::SendMessageW($tip, 0x040D, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64() } else { 0 }
+        Check "tooltips are registered for the settings controls" ($toolCount -gt 30) ("count=$toolCount")
+        if ($tip -ne [IntPtr]::Zero -and $toolCount -gt 0) {
+            [void][It]::ShowWindow($sw, 9)
+            [void][It]::SetWindowPos($sw, [IntPtr](-1), 0, 0, 0, 0, 0x13)
+            Start-Sleep -Milliseconds 200
+            # Activate the window with a real click on its title bar; plain
+            # SetForegroundWindow is often refused from a background script.
+            $wr = [It]::RectOf($sw)
+            [void][It]::SetCursorPos($wr[0] + 400, $wr[1] + 12)
+            Start-Sleep -Milliseconds 120
+            [It]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 40
+            [It]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 300
+            if ([It]::GetForegroundWindow() -ne $sw) {
+                Skip "hovering a setting shows its tooltip" "another top-most window holds the foreground"
+            } else {
+                $muted = [It]::GetDlgItem($sw, 102)
+                $tr = [It]::RectOf($muted)
+                $hx = $tr[0] + 12; $hy = [int](($tr[1] + $tr[3]) / 2)
+                [void][It]::SetCursorPos($hx - 40, $hy - 12)
+                Start-Sleep -Milliseconds 100
+                [void][It]::SetCursorPos($hx - 8, $hy)
+                Start-Sleep -Milliseconds 100
+                [void][It]::SetCursorPos($hx, $hy)
+                $tipShown = $false
+                for ($k = 0; $k -lt 15; $k++) {
+                    Start-Sleep -Milliseconds 100
+                    if ([It]::IsWindowVisible($tip)) { $tipShown = $true; break }
+                }
+                Check "hovering a setting shows its tooltip" $tipShown ("fg=" + [It]::GetForegroundWindow() + " sw=" + $sw)
+                [void][It]::SetCursorPos(5, 5)
+            }
+            [void][It]::SetWindowPos($sw, [IntPtr](-2), 0, 0, 0, 0, 0x13)
+        }
 
         [void][It]::SetForegroundWindow($sw)
         Start-Sleep -Milliseconds 350

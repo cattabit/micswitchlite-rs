@@ -343,7 +343,7 @@ cargo clippy --all-targets -- -D warnings
   state-toast fade curve and position, SHA-256 vectors, version comparison,
   URL parsing, icon container layout, updater helpers.
 - **Integration tests** — `scripts/integration-tests.ps1` drives the release
-  binary end to end on a real desktop (65 checks):
+  binary end to end on a real desktop (67 checks):
   - audio CLI roundtrips (mute/unmute/toggle/volume/play, state restored),
   - global hotkeys via `listen` + `inject` (click, push-to-mute hold,
     XButton, Pause),
@@ -398,7 +398,7 @@ Measured on the development machine (Windows 11, GNU toolchain), release build:
 | `list input` start time | median 32.5 ms (first run after build ~120 ms incl. AV scan) | < 60 ms warm |
 | Tray app idle memory | 14.1 MiB working set / 2.5 MiB private | < 15 MiB |
 | Unit tests | 99 | — |
-| Integration checks | 65 | — |
+| Integration checks | 67 | — |
 
 Size history by stage: 301 KB (MVP CLI) → 371 KB (+ hotkeys) → 409→425 KB
 (+ sounds, overlay) → 576 KB (+ tray app, settings, config, serde) →
@@ -438,7 +438,7 @@ Next:
 
 Verified on a clean Windows 10 1903 VM (VB-Cable loopback, no VC++
 Redistributable installed): `scripts/integration-tests.ps1` → **53 passed,
-0 failed, 0 skipped** with the 0.3.0 MSVC release asset (0.4.0 re-run 65/65).
+0 failed, 0 skipped** with the 0.3.0 MSVC release asset (0.4.0 re-run 65/65; 0.4.4 local 66 passed / 1 skipped — the hover check is skipped when another top-most window owns the foreground).
 
 ## License
 
