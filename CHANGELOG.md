@@ -18,6 +18,8 @@ All notable changes to MicSwitchLite are documented here. The project follows
     hover from ever firing. Only keyboard messages now go to the dialog
     manager (Tab/arrows/Space/Esc/Enter still work as before).
 
+Published: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.4
+
 [0.4.4]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.4
 
 ## [0.4.3] — 2026-12-29
