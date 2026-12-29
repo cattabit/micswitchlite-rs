@@ -45,6 +45,9 @@ workflow runs on GitHub.
 | `micswitchlite.exe.sha256` | `sha256sum`-format checksum (`<hash>  micswitchlite.exe`). | Updater verifies the download; users verifying manually. |
 | `version.txt` | `<version>` followed by a newline. | Updater compares it with its own version. |
 | `MicSwitchLite-<version>-portable.zip` | `MicSwitchLite-<version>-portable/` containing `micswitchlite.exe`, `portable.txt`, `README.txt`. | Portable users. |
+| `MicSwitchLite-<version>-arm64-portable.zip`, `MicSwitchLite-arm64-portable.zip` | ARM64 portable build (same layout, stable-named copy for direct downloads). | Windows on ARM users. |
+| `micswitchlite-arm64.exe`, `micswitchlite-arm64.exe.sha256` | Native `aarch64-pc-windows-msvc` release binary + checksum. | Windows on ARM users. |
+| `MicSwitchLite-portable.zip` | Stable-named copy of the x64 portable ZIP for `releases/latest/download/MicSwitchLite-portable.zip`. | Direct download links. |
 | `MicSwitchLite-<version>-portable.zip.sha256` | `sha256sum`-format checksum of the ZIP. | Users verifying the portable download. |
 
 The updater contract is fixed: it always reads exactly

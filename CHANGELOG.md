@@ -3,6 +3,23 @@
 All notable changes to MicSwitchLite are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.1] — 2026-12-29
+
+### Added
+
+- **Windows ARM64 build** (`aarch64-pc-windows-msvc`, static CRT): release
+  assets `micswitchlite-arm64.exe` and
+  `MicSwitchLite-<ver>-arm64-portable.zip`, built in CI alongside x64.
+- **Stable-named portable ZIPs** (`MicSwitchLite-portable.zip`,
+  `MicSwitchLite-arm64-portable.zip`) so direct links to
+  `releases/latest/download/...` always point at the newest build.
+- **README screenshots and GIF demos** (`docs/media/`): settings window in
+  EN/RU/DE/AR, microphone/mode selection tour, live language switch, state
+  toast, corner overlay toggle and title-bar icon state change; direct
+  download links for x64 and ARM64 (exe and portable ZIP).
+
+[0.4.1]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.1
+
 ## [0.4.0] — 2026-12-29
 
 ### Added

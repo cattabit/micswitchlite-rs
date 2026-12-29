@@ -18,6 +18,7 @@ crate, a single ~1 MB executable, no runtime dependencies, no installer.
 
 ## Table of contents
 
+- [Screenshots and demo](#screenshots-and-demo)
 - [Features](#features)
 - [Quick start](#quick-start)
 - [Downloads and editions](#downloads-and-editions)
@@ -34,6 +35,35 @@ crate, a single ~1 MB executable, no runtime dependencies, no installer.
 - [Project metrics](#project-metrics)
 - [Roadmap](#roadmap)
 - [License](#license)
+
+## Screenshots and demo
+
+**Settings window** — native group boxes, default Windows font, localized in 18
+languages (Arabic and Hebrew switch to a mirrored RTL layout):
+
+| English | Русский |
+|---|---|
+| ![Settings — English](docs/media/settings-en.png) | ![Settings — Русский](docs/media/settings-ru.png) |
+| **Deutsch** | **العربية (RTL)** |
+| ![Settings — Deutsch](docs/media/settings-de.png) | ![Settings — العربية](docs/media/settings-ar.png) |
+
+**Pick the switchable microphone, activation mode and advanced hotkeys** —
+demo: open the Microphone list, pick *All microphones*, switch the activation
+mode to *Push-to-talk* (push-to-mute and per-action hotkeys are on the right):
+
+![Settings tour](docs/media/settings-tour.gif)
+
+**Live language switch** — changing the language re-renders the window at once
+(EN → RU → DE → AR; Arabic flips the layout mirror):
+
+![Language switch](docs/media/language-switch.gif)
+
+**State feedback**:
+
+| | |
+|---|---|
+| ![Title-bar/taskbar icon follows the mic state](docs/media/window-icon.gif) Title-bar & taskbar icon follow the mic state | ![Corner overlay](docs/media/overlay-toggle.gif) Corner overlay: blinking green dot while live → red slash while muted |
+| ![State toast](docs/media/state-toast.gif) Opt-in state toast (Lenovo-style OSD): muted → live, fade in / fade out | Hover tooltips, Tab navigation, Esc to hide, Hide-when-minimized |
 
 ## Features
 
@@ -67,13 +97,31 @@ The settings window can be reopened by double-clicking the tray icon or via
 
 ## Downloads and editions
 
+**Direct downloads (always the newest release):**
+
+| Platform | Standalone exe | Portable ZIP (settings next to the exe) |
+|---|---|---|
+| Windows x64 | [`micswitchlite.exe`](https://github.com/cattabit/micswitchlite-rs/releases/latest/download/micswitchlite.exe) | [`MicSwitchLite-portable.zip`](https://github.com/cattabit/micswitchlite-rs/releases/latest/download/MicSwitchLite-portable.zip) |
+| Windows ARM64 | [`micswitchlite-arm64.exe`](https://github.com/cattabit/micswitchlite-rs/releases/latest/download/micswitchlite-arm64.exe) | [`MicSwitchLite-arm64-portable.zip`](https://github.com/cattabit/micswitchlite-rs/releases/latest/download/MicSwitchLite-arm64-portable.zip) |
+
+Each direct download has a `.sha256` sibling (for example
+[`micswitchlite.exe.sha256`](https://github.com/cattabit/micswitchlite-rs/releases/latest/download/micswitchlite.exe.sha256));
+version-pinned assets (`MicSwitchLite-<ver>-portable.zip`,
+`MicSwitchLite-<ver>-arm64-portable.zip`, checksums) live on the
+[Releases page](https://github.com/cattabit/micswitchlite-rs/releases).
+The ARM64 build is a native `aarch64-pc-windows-msvc` executable (static CRT,
+no Visual C++ Redistributable needed); the x64 build also runs on Windows 11
+on ARM under emulation.
+
 | Asset | Contents | Settings location |
 |---|---|---|
-| `micswitchlite.exe` | Standalone binary (icon and version info embedded). | `%APPDATA%\MicSwitchLite\config.json` |
-| `micswitchlite.exe.sha256` | SHA-256 checksum of the exe (`sha256sum` format). | — |
+| `micswitchlite.exe` | Standalone Windows x64 binary (icon and version info embedded). | `%APPDATA%\MicSwitchLite\config.json` |
+| `micswitchlite-arm64.exe` | Standalone Windows ARM64 binary. | `%APPDATA%\MicSwitchLite\config.json` |
+| `micswitchlite.exe.sha256`, `micswitchlite-arm64.exe.sha256` | SHA-256 checksums of the executables (`sha256sum` format). | — |
 | `version.txt` | Version string read by the updater. | — |
-| `MicSwitchLite-<ver>-portable.zip` | `micswitchlite.exe`, `portable.txt`, `README.txt`. | `config.json` in the same folder as the exe |
-| `MicSwitchLite-<ver>-portable.zip.sha256` | SHA-256 checksum of the portable ZIP. | — |
+| `MicSwitchLite-<ver>-portable.zip` | x64 portable: `micswitchlite.exe`, `portable.txt`, `README.txt`. | `config.json` in the same folder as the exe |
+| `MicSwitchLite-<ver>-arm64-portable.zip` | ARM64 portable build, same layout. | `config.json` in the same folder as the exe |
+| `MicSwitchLite-portable.zip`, `MicSwitchLite-arm64-portable.zip` | Stable-named copies of the versioned portable ZIPs (for the direct download links). | — |
 
 Verify a download before running it:
 
@@ -345,8 +393,8 @@ Measured on the development machine (Windows 11, GNU toolchain), release build:
 
 | Metric | Value | Target |
 |---|---|---|
-| Executable size | 1,216,000 bytes (~1188 KiB) GNU build; 1,210,880 bytes (~1182 KiB) CI MSVC build (0.4.0) | ≤ 3 MiB gate (goal 1.5 MiB) |
-| Portable ZIP | 416,481 bytes (local); 426,393 bytes (CI release) | — |
+| Executable size | x64: 1,216,000 bytes (~1188 KiB) GNU build, 1,210,880 bytes (~1182 KiB) CI MSVC build (0.4.1); ARM64: 1,163,264 bytes (~1136 KiB) MSVC build | ≤ 3 MiB gate (goal 1.5 MiB) |
+| Portable ZIP | x64 426,431 bytes, ARM64 403,813 bytes (CI 0.4.1) | — |
 | `list input` start time | median 32.5 ms (first run after build ~120 ms incl. AV scan) | < 60 ms warm |
 | Tray app idle memory | 14.1 MiB working set / 2.5 MiB private | < 15 MiB |
 | Unit tests | 99 | — |

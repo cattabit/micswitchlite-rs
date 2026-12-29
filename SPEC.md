@@ -79,6 +79,7 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 - [x] Tooltip explaining the sound spec format `beep:440:90` (tone Hz : duration ms; WAV path; empty = default)
 - [x] Localized updater dialogs
 - [x] Custom icon files (`icons.live` / `icons.muted` `.ico` paths)
+- [x] Windows ARM64 build (`aarch64-pc-windows-msvc`, static CRT) in CI and releases; stable-named portable ZIPs (`MicSwitchLite-portable.zip`, `MicSwitchLite-arm64-portable.zip`) for direct `latest/download` links; README screenshots and GIF demos in `docs/media/`
 
 ## Work plan (phases)
 
