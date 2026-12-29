@@ -18,6 +18,8 @@ All notable changes to MicSwitchLite are documented here. The project follows
   toast, corner overlay toggle and title-bar icon state change; direct
   download links for x64 and ARM64 (exe and portable ZIP).
 
+Published: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.1
+
 [0.4.1]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.1
 
 ## [0.4.0] — 2026-12-29
