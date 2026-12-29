@@ -3,6 +3,16 @@
 All notable changes to MicSwitchLite are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.2] — 2026-12-29
+
+### Changed
+
+- Default overlay size reduced by 1.5x: **80 px** (was 120 px). Saved configs
+  keep their `overlay.size`; slider range 24–300 px with 10 px steps is
+  unchanged.
+
+[0.4.2]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.2
+
 ## [0.4.1] — 2026-12-29
 
 ### Added

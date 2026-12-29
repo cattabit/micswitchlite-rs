@@ -68,7 +68,7 @@ executable, so the same binary can be used in both modes.
     "enabled": true,
     "x": null,
     "y": null,
-    "size": 120,
+    "size": 80,
     "opacity": 100,
     "locked": false,
     "visibility": "always"
@@ -178,7 +178,7 @@ Sound spec: `beep:<freq_hz>[:<duration_ms>]` (synthesized tone) or a path to a
 |---|---|---|---|
 | `enabled` | bool | `true` | Show the overlay window. |
 | `x`, `y` | integer or `null` | `null` | Top-left position in screen pixels; `null` = default top-right corner. A stored position on a disconnected monitor is ignored at startup. |
-| `size` | integer 24–300 | `120` | Square side in pixels. |
+| `size` | integer 24–300 | `80` | Square side in pixels. |
 | `opacity` | integer 0–100 | `100` | Constant opacity applied on top of per-pixel alpha. |
 | `locked` | bool | `false` | Click-through mode (double-click toggles it at runtime). |
 | `visibility` | string | `"always"` | `always`, `never`, `when-muted`, `when-unmuted`. |

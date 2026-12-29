@@ -3,7 +3,7 @@
 //! Produces premultiplied BGRA pixels (top-down) for `UpdateLayeredWindow`.
 //! Shapes are signed-distance functions with 1 px analytic anti-aliasing.
 
-pub const DEFAULT_SIZE: u32 = 120;
+pub const DEFAULT_SIZE: u32 = 80;
 pub const MIN_SIZE: u32 = 24;
 pub const MAX_SIZE: u32 = 300;
 

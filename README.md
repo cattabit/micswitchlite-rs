@@ -74,7 +74,7 @@ mode to *Push-to-talk* (push-to-mute and per-action hotkeys are on the right):
 | **Global hotkeys** | Low-level keyboard and mouse hooks (`WH_KEYBOARD_LL` + `WH_MOUSE_LL`): combinations like `Ctrl+Alt+M`, function keys, media keys, mouse buttons incl. XButton1/2; Click (toggle) and Hold (push-to-talk / push-to-mute / volume repeat) modes; key suppression; `ignore_modifiers`. |
 | **Hotkey capture** | Click a hotkey button in the settings window and press the combination — no typing needed (Esc cancels). |
 | **Notification sounds** | Synthesized tones (`beep:<hz>:<ms>`) or your own PCM / IEEE-float `.wav` files, played through WASAPI shared mode on the default or a selected output device, with per-playback volume. |
-| **Overlay** | Always-on-top layered window with per-pixel alpha, rasterized in code (no image assets): microphone glyph, red slash when muted, blinking green dot while live. When the watched output volume or mute changes, a 2-second HUD (7-segment percentage digits, level bar, red slash on mute) replaces the microphone icon. Drag to move, resize from the bottom-right corner (24–300 px), double-click to lock click-through, opacity, visibility modes. |
+| **Overlay** | Always-on-top layered window with per-pixel alpha, rasterized in code (no image assets): microphone glyph, red slash when muted, blinking green dot while live. When the watched output volume or mute changes, a 2-second HUD (7-segment percentage digits, level bar, red slash on mute) replaces the microphone icon. Drag to move, resize from the bottom-right corner (24–300 px, default 80 px), double-click to lock click-through, opacity, visibility modes. |
 | **Tray application** | Tray icon with state tooltip and menu (Show main window / Mute-Unmute / Check for updates / Exit), raw-Win32 settings window with auto-apply, minimize-on-close, start-minimized. |
 | **Config** | JSON file with validation and atomic saves — in `%APPDATA%\MicSwitchLite\config.json` or next to the exe in [portable mode](#portable-mode). Changes made elsewhere (Windows sound settings, other tools, device hot-plug) are delivered instantly through Core Audio COM callbacks (`IMMNotificationClient` + `IAudioEndpointVolumeCallback`, 2 s poll as a safety net) and synced everywhere. |
 | **File logging** | Opt-in JSON (`logging.enabled`): local-timestamped log next to the config (`micswitchlite.log`, rotated to `.log.old`) with hotkey, audio-event, tray and error records. |
@@ -431,6 +431,10 @@ Done in 0.4.0 (backlog round):
 Next:
 
 - Code signing via SignPath Foundation
+- Mouse-wheel control on the overlay icon: right half scrolls system
+  (output) volume, left half scrolls microphone volume, with the existing
+  on-icon volume HUD animation (speaker/microphone pictogram) showing which
+  one is changing.
 
 Verified on a clean Windows 10 1903 VM (VB-Cable loopback, no VC++
 Redistributable installed): `scripts/integration-tests.ps1` → **53 passed,

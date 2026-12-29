@@ -1308,7 +1308,8 @@ mod tests {
                 max_seconds,
             } => {
                 assert_eq!(options.position, None);
-                assert_eq!(options.size, 120);
+                assert_eq!(options.size, overlay::raster::DEFAULT_SIZE);
+                assert_eq!(options.size, 80);
                 assert_eq!(options.opacity, 255);
                 assert!(!options.locked);
                 assert!(!options.muted);

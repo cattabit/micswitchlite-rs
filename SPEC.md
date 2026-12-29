@@ -65,6 +65,7 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 ## Next up
 
 - [ ] SignPath signing (free OSS code signing; application after public release)
+- [ ] Mouse-wheel control on the overlay icon: scrolling over the right half adjusts system (output) volume, scrolling over the left half adjusts microphone volume; a transient on-icon volume HUD (speaker vs microphone pictogram) shows which volume is changing (reuse the existing volume HUD animation; works in locked/click-through mode too, since the wheel is handled by the overlay window)
 
 ## Done in 0.4.0 (backlog round)
 
