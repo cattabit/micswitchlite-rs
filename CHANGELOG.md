@@ -17,6 +17,8 @@ All notable changes to MicSwitchLite are documented here. The project follows
   badge into an opaque black square). The overlay's configurable opacity now
   uses the same pixel scaling path.
 
+Published: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.3
+
 [0.4.3]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.3
 
 ## [0.4.2] — 2026-12-29
