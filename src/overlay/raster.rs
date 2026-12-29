@@ -185,6 +185,25 @@ pub fn render(size: u32, muted: bool, blink_on: bool, show_grip: bool) -> Vec<u8
     out
 }
 
+/// Scales a premultiplied BGRA buffer by a constant opacity (`0..=255`).
+///
+/// Fading/opacity is applied to the pixels themselves instead of relying on
+/// `BLENDFUNCTION::SourceConstantAlpha` together with `AC_SRC_ALPHA`: on some
+/// systems that combination ignores the per-pixel alpha channel and shows the
+/// bitmap's transparent corners as an opaque black square during a fade.
+pub fn scale_premultiplied(src: &[u8], opacity: u8, dst: &mut [u8]) {
+    debug_assert_eq!(src.len(), dst.len());
+    if opacity == 255 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        for i in 0..4 {
+            d[i] = ((s[i] as u32 * opacity as u32 + 127) / 255) as u8;
+        }
+    }
+}
+
 /// Seven-segment digit bitmask (a=1, b=2, c=4, d=8, e=16, f=32, g=64).
 fn digit_segments(digit: u8) -> u8 {
     match digit {
@@ -547,5 +566,25 @@ mod tests {
         let reds = muted.chunks_exact(4).filter(|c| is_red(c)).count();
         assert!(reds > 30, "muted HUD shows red digits/slash, got {reds}");
         assert_eq!(full.chunks_exact(4).filter(|c| is_red(c)).count(), 0);
+    }
+
+    #[test]
+    fn scale_premultiplied_fades_all_channels() {
+        let src = [0u8, 0, 0, 0, 200, 100, 50, 255];
+        let mut dst = [9u8; 8];
+        scale_premultiplied(&src, 255, &mut dst);
+        assert_eq!(dst, src);
+        scale_premultiplied(&src, 0, &mut dst);
+        assert_eq!(dst, [0u8; 8]);
+        scale_premultiplied(&src, 128, &mut dst);
+        assert_eq!(
+            &dst[0..4],
+            &[0, 0, 0, 0],
+            "transparent pixel must stay transparent"
+        );
+        assert!(dst[4] >= 99 && dst[4] <= 101, "blue: {}", dst[4]);
+        assert!(dst[5] >= 49 && dst[5] <= 51, "green: {}", dst[5]);
+        assert!(dst[6] >= 24 && dst[6] <= 26, "red: {}", dst[6]);
+        assert!(dst[7] >= 127 && dst[7] <= 129, "alpha: {}", dst[7]);
     }
 }

@@ -63,7 +63,7 @@ mode to *Push-to-talk* (push-to-mute and per-action hotkeys are on the right):
 | | |
 |---|---|
 | ![Title-bar/taskbar icon follows the mic state](docs/media/window-icon.gif) Title-bar & taskbar icon follow the mic state | ![Corner overlay](docs/media/overlay-toggle.gif) Corner overlay: blinking green dot while live → red slash while muted |
-| ![State toast](docs/media/state-toast.gif) Opt-in state toast (Lenovo-style OSD): muted → live, fade in / fade out | Hover tooltips, Tab navigation, Esc to hide, Hide-when-minimized |
+| ![State toast](docs/media/state-toast.gif) Opt-in state toast (Lenovo-style OSD, 80 px): muted → live, fade in / fade out | Hover tooltips, Tab navigation, Esc to hide, Hide-when-minimized |
 
 ## Features
 

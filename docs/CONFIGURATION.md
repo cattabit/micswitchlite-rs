@@ -111,7 +111,7 @@ executable, so the same binary can be used in both modes.
 | `overlay` | object | enabled | Always-on-top indicator window. |
 | `logging` | object | disabled | Opt-in file log (see below). |
 | `language` | string | `""` | UI language code: `en`, `ru`, `uk`, `zh`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `it`, `tr`, `vi`, `id`, `hi`, `ar`, `he`, `sa`; empty or `auto` = Windows UI language (English fallback). Changing it in the settings window rebuilds the window immediately; `ar`/`he` use a mirrored right-to-left layout. |
-| `state_toast.enabled` | bool | `false` | Opt-in transient on-screen state indicator: on each microphone state change show a large live/crossed-out badge in the lower quarter of the screen and fade it out. |
+| `state_toast.enabled` | bool | `false` | Opt-in transient on-screen state indicator: on each microphone state change show an 80 px live/crossed-out badge in the lower quarter of the screen and fade it out. |
 | `icons.live` / `icons.muted` | string | `""` | Optional `.ico` file paths replacing the built-in rasterized icon for the live/muted state (falls back to the built-in glyph if missing or unreadable). |
 | `start_minimized` | bool | `false` | Tray app starts without opening the settings window. |
 | `minimize_on_close` | bool | `true` | The close button hides the settings window to the tray instead of quitting. |

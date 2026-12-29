@@ -517,11 +517,19 @@ fn paint(state: &OverlayState) -> Result<(), String> {
                 return Err("CreateDIBSection returned no pixel memory".into());
             }
             let old = SelectObject(mem_dc, HGDIOBJ(bitmap.0));
-            std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
+            let mut faded = Vec::new();
+            let src_pixels: &[u8] = if state.opacity == 255 {
+                &pixels
+            } else {
+                faded.resize(pixels.len(), 0);
+                raster::scale_premultiplied(&pixels, state.opacity, &mut faded);
+                &faded
+            };
+            std::ptr::copy_nonoverlapping(src_pixels.as_ptr(), bits as *mut u8, src_pixels.len());
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: state.opacity,
+                SourceConstantAlpha: 255,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             let mut rect = RECT::default();

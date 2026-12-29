@@ -67,13 +67,18 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 - [ ] SignPath signing (free OSS code signing; application after public release)
 - [ ] Mouse-wheel control on the overlay icon: scrolling over the right half adjusts system (output) volume, scrolling over the left half adjusts microphone volume; a transient on-icon volume HUD (speaker vs microphone pictogram) shows which volume is changing (reuse the existing volume HUD animation; works in locked/click-through mode too, since the wheel is handled by the overlay window)
 
+## Done in 0.4.3
+
+- [x] State toast sized to 80 px (same as default overlay size)
+- [x] Fixed black square around the toast during fade-out (pixel-level premultiplied fade instead of `SourceConstantAlpha` + `AC_SRC_ALPHA`; overlay opacity uses the same path)
+
 ## Done in 0.4.0 (backlog round)
 
 - [x] Esc in the settings window hides/minimizes it (like Close with minimize-on-close; hotkey capture keeps its own Esc)
 - [x] "Hide when minimized": checkbox + `hide_when_minimized`; minimizing hides the window and its taskbar button, tray icon restores it
 - [x] Hover tooltips for every setting (native `tooltips_class32` + `TTF_SUBCLASS`), localized in all 18 languages, including the sound-spec format hint
 - [x] Keyboard-only navigation through `IsDialogMessageW`: Tab order = creation order (52 stops), radios are one stop with arrow keys, Space toggles; integration test walks every tab stop
-- [x] Transient on-screen state toast (Lenovo-style OSD): large live / crossed-out mic badge fades in at the centre of the lower quarter and dissolves; opt-in checkbox + `state_toast.enabled` (default off); CLI preview `overlay --toast live|muted`
+- [x] Transient on-screen state toast (Lenovo-style OSD): 80 px live / crossed-out mic badge fades in at the centre of the lower quarter and dissolves (fade baked into premultiplied pixels; no black square during fade-out); opt-in checkbox + `state_toast.enabled` (default off); CLI preview `overlay --toast live|muted`
 - [x] Live mic state on the window title-bar/taskbar icon (`WM_SETICON`, matches tray icon)
 - [x] Tray icon legibility: bigger glyph and thicker red slash
 - [x] Notification anti-leak ordering: with sounds enabled, unmute plays the confirmation sound first and unmutes after playback; mute mutes first and plays afterwards

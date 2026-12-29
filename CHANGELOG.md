@@ -3,6 +3,22 @@
 All notable changes to MicSwitchLite are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.3] — 2026-12-29
+
+### Changed
+
+- State toast (OSD) is now **80 px** (was 192 px), matching the default overlay
+  size; the toast window and its tests use the same default.
+- **Fixed**: the toast no longer shows a black square while fading out. The
+  fade opacity is now baked into the premultiplied pixel buffer and the
+  layered window is updated with `SourceConstantAlpha = 255`, instead of
+  relying on `SourceConstantAlpha` together with `AC_SRC_ALPHA` (which can
+  drop per-pixel alpha while fading and turn the transparent corners of the
+  badge into an opaque black square). The overlay's configurable opacity now
+  uses the same pixel scaling path.
+
+[0.4.3]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.3
+
 ## [0.4.2] — 2026-12-29
 
 ### Changed

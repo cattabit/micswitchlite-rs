@@ -31,7 +31,7 @@ use crate::overlay::raster;
 
 pub const TOAST_CLASS: PCWSTR = w!("MicSwitchLiteToast");
 /// Badge edge length in pixels.
-pub const TOAST_SIZE: u32 = 192;
+pub const TOAST_SIZE: u32 = 80;
 /// Fade-in, hold and fade-out durations (ms).
 pub const FADE_IN_MS: u32 = 180;
 pub const HOLD_MS: u32 = 850;
@@ -159,6 +159,7 @@ fn worker(rx: Receiver<bool>, ready: Sender<Result<(), String>>) {
         let mut active: Option<(bool, Instant)> = None;
         let mut pending: Option<bool> = None;
         let mut visible = false;
+        let mut frame = vec![0u8; (TOAST_SIZE * TOAST_SIZE * 4) as usize];
 
         loop {
             // Drain requests (newest wins).
@@ -187,7 +188,8 @@ fn worker(rx: Receiver<bool>, ready: Sender<Result<(), String>>) {
                 match alpha_at(elapsed) {
                     Some(alpha) => {
                         let pixels: &[u8] = if m { &muted } else { &live };
-                        let _ = present(hwnd, pixels, alpha, px, py);
+                        raster::scale_premultiplied(pixels, alpha, &mut frame);
+                        let _ = present(hwnd, &frame, px, py);
                     }
                     None => {
                         active = None;
@@ -225,7 +227,13 @@ unsafe extern "system" fn toast_proc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-fn present(hwnd: HWND, pixels: &[u8], alpha: u8, x: i32, y: i32) -> Result<(), String> {
+/// Pushes one already-faded premultiplied BGRA frame to the layered window.
+///
+/// The fade is baked into the pixels (`raster::scale_premultiplied`) and
+/// `SourceConstantAlpha` stays 255: combining `SourceConstantAlpha` with
+/// `AC_SRC_ALPHA` can drop the per-pixel alpha during the fade and turn the
+/// transparent corners of the badge into a black square.
+fn present(hwnd: HWND, pixels: &[u8], x: i32, y: i32) -> Result<(), String> {
     let size = TOAST_SIZE;
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -262,7 +270,7 @@ fn present(hwnd: HWND, pixels: &[u8], alpha: u8, x: i32, y: i32) -> Result<(), S
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: alpha,
+                SourceConstantAlpha: 255,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             let dst = POINT { x, y };
@@ -311,12 +319,12 @@ mod tests {
     #[test]
     fn position_is_centred_in_lower_quarter() {
         assert_eq!(
-            toast_position(1920, 1080, 192),
-            ((1920 - 192) / 2, 810 + (270 - 192) / 2)
+            toast_position(1920, 1080, TOAST_SIZE as i32),
+            ((1920 - 80) / 2, 810 + (270 - 80) / 2)
         );
         assert_eq!(
-            toast_position(2560, 1440, 192),
-            (1184, 1080 + (360 - 192) / 2)
+            toast_position(2560, 1440, TOAST_SIZE as i32),
+            (1240, 1080 + (360 - 80) / 2)
         );
         let (x, y) = toast_position(800, 600, 100);
         assert_eq!(x, 350);
