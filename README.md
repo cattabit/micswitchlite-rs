@@ -369,6 +369,11 @@ Done in 0.3.0 (UI/UX feedback round):
 
 Next:
 
+- "Hide when minimized": drop the taskbar button while minimized; restore the
+  window from the tray icon.
+- Hover tooltips explaining every setting (localized, native tooltip control).
+- Keyboard-only navigation: verify Tab order reaches every control, and add an
+  integration test walking the focus through all tab stops.
 - Transient on-screen mic state toast (Lenovo OSD style): on ON/OFF, a large
   microphone badge (live / crossed-out) fades in at the lower-quarter centre
   of the screen and dissolves; independent of the corner overlay; **optional**
