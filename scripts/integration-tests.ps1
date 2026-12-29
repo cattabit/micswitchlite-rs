@@ -452,7 +452,13 @@ try {
 
         $outBefore = GetState "output"
         if ($outBefore -and $outBefore.Volume -ne $null) {
-            $v0 = $outBefore.Volume
+            # Volume-up must have headroom: a fresh VM endpoint sits at 100%.
+            $vOrig = $outBefore.Volume
+            if ($vOrig -ge 99) {
+                $null = Run $exe @("volume", "50", "output") 6000
+                Start-Sleep -Milliseconds 500
+            }
+            $v0 = (GetState "output").Volume
             $null = Run $exe @("inject", "--key", "Ctrl+Alt+Shift+F8", "--hold-ms", "120") 5000
             $changed = $false
             $v1 = $v0
@@ -466,7 +472,7 @@ try {
             Start-Sleep -Milliseconds 300
             $logText = if (Test-Path $logPath) { Get-Content $logPath -Raw } else { "" }
             Check "output volume HUD event logged" ($logText -match 'audio event: output volume -> \d+%')
-            $null = Run $exe @("volume", "$([int][math]::Round($v0))", "output") 6000
+            $null = Run $exe @("volume", "$([int][math]::Round($vOrig))", "output") 6000
         } else {
             Skip "output hotkey checks" "no active output endpoint"
         }

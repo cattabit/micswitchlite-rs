@@ -64,6 +64,8 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 
 ## Next up
 
+- [ ] **Notification ordering when sounds are enabled** (anti-leak to the other party): off→on (unmute) plays the confirmation sound first and only switches the mic on after playback finishes; on→off (mute) mutes the mic immediately and plays the confirmation sound afterwards. Applies only while notification sounds are enabled.
+- [ ] **Tooltip for the sound spec format** in the settings window (`When muted:` / `When un-muted:` fields): explain `beep:440:90` — `beep:<frequency Hz>:<duration ms>` (e.g. tone 440 Hz = A4, duration 90 ms), plus the WAV/`@file` form.
 - [ ] Localize the updater dialogs (still English)
 - [ ] Custom icon files as an alternative to the rasterized glyph
 - [ ] Clean-VM integration test pass (VB-Cable loopback), SignPath signing

@@ -369,6 +369,12 @@ Done in 0.3.0 (UI/UX feedback round):
 
 Next:
 
+- Notification ordering when notification sounds are enabled: unmuting plays the
+  confirmation sound first and switches the mic on only after playback ends;
+  muting switches the mic off first and plays the sound afterwards (so the other
+  party never hears the beeps).
+- Tooltip in settings explaining the sound spec format (`beep:440:90` =
+  `beep:<tone Hz>:<duration ms>`, plus the WAV/`@file` form).
 - Localize the updater dialogs
 - Custom icon files as an alternative to the rasterized glyph
 - Code signing via SignPath Foundation
