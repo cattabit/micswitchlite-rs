@@ -13,6 +13,7 @@ crate, a single ~1 MB executable, no runtime dependencies, no installer.
 > [Configuration](docs/CONFIGURATION.md) ·
 > [Architecture](docs/ARCHITECTURE.md) ·
 > [Releasing](docs/RELEASING.md) ·
+> [Code signing](docs/SIGNPATH.md) ·
 > [Changelog](CHANGELOG.md) ·
 > [Design spec](SPEC.md)
 
