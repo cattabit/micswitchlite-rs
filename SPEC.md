@@ -64,6 +64,8 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 
 ## Next up
 
+- [ ] **Live mic state on the window/taskbar icon**: the settings window title-bar and taskbar icon must mirror the tray icon — show the crossed-out (muted) microphone while the mic is muted and the normal icon while live (switch via `WM_SETICON` using the rasterized `make_icon` HICONs, not a static resource icon).
+- [ ] **Tray icon legibility**: make the tray icon slightly larger and draw the red "muted" slash a bit thicker so the state reads clearly at 16 px.
 - [ ] **Notification ordering when sounds are enabled** (anti-leak to the other party): off→on (unmute) plays the confirmation sound first and only switches the mic on after playback finishes; on→off (mute) mutes the mic immediately and plays the confirmation sound afterwards. Applies only while notification sounds are enabled.
 - [ ] **Tooltip for the sound spec format** in the settings window (`When muted:` / `When un-muted:` fields): explain `beep:440:90` — `beep:<frequency Hz>:<duration ms>` (e.g. tone 440 Hz = A4, duration 90 ms), plus the WAV/`@file` form.
 - [ ] Localize the updater dialogs (still English)

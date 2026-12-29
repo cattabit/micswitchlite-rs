@@ -369,6 +369,10 @@ Done in 0.3.0 (UI/UX feedback round):
 
 Next:
 
+- Live microphone state on the settings window title-bar and taskbar icon
+  (crossed-out microphone while muted), matching the tray icon.
+- Tray icon: slightly larger icon and a thicker red "muted" slash for better
+  readability at 16 px.
 - Notification ordering when notification sounds are enabled: unmuting plays the
   confirmation sound first and switches the mic on only after playback ends;
   muting switches the mic off first and plays the sound afterwards (so the other
