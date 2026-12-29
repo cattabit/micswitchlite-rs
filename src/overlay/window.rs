@@ -3,8 +3,8 @@
 
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -22,19 +22,21 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE,
-    GWLP_USERDATA, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
-    HWND_TOPMOST, IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SM_CXSCREEN, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_CAPTURECHANGED,
+    CS_DBLCLKS, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GWL_EXSTYLE, GWLP_USERDATA, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
+    GetWindowRect, HHOOK, HWND_TOPMOST, IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW,
+    MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SM_CXSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
+    ULW_ALPHA, UnhookWindowsHookEx, UpdateLayeredWindow, WH_MOUSE_LL, WM_CAPTURECHANGED,
     WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
 use super::raster::{self, MAX_SIZE, MIN_SIZE};
+use crate::audio::{self, Flow};
 
 const CLASS_NAME: PCWSTR = w!("MicSwitchLiteOverlay");
 const WINDOW_TITLE: PCWSTR = w!("MicSwitchLite Overlay");
@@ -55,6 +57,11 @@ const MSG_SET_POS: u32 = MSG_BASE + 6;
 const MSG_SHUTDOWN: u32 = MSG_BASE + 7;
 const MSG_RAISE: u32 = MSG_BASE + 8;
 const MSG_SHOW_HUD: u32 = MSG_BASE + 9;
+const MSG_WHEEL: u32 = MSG_BASE + 10;
+/// Volume change per mouse-wheel notch (5 %).
+const WHEEL_VOLUME_STEP: f32 = 0.05;
+/// Overlay window used by the mouse-wheel hook (shared across the thread).
+static OVERLAY_HWND: AtomicIsize = AtomicIsize::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -95,7 +102,16 @@ impl VisibilityMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Audio endpoints the overlay controls with the mouse wheel: left half =
+/// microphone input volume, right half = system output volume (empty string =
+/// default device, `all` = every active endpoint).
+#[derive(Debug, Clone, Default)]
+pub struct AudioTargets {
+    pub mic: String,
+    pub out: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverlayOptions {
     /// Top-left position in screen pixels; `None` = top-right corner.
     pub position: Option<(i32, i32)>,
@@ -106,6 +122,8 @@ pub struct OverlayOptions {
     pub locked: bool,
     pub muted: bool,
     pub visibility: VisibilityMode,
+    pub mic_spec: String,
+    pub out_spec: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +145,7 @@ struct Drag {
 struct HudState {
     percent: u8,
     muted: bool,
+    kind: raster::HudKind,
 }
 
 struct OverlayState {
@@ -139,7 +158,9 @@ struct OverlayState {
     visibility: VisibilityMode,
     drag: Option<Drag>,
     locked_shared: Arc<AtomicBool>,
-    /// Temporary output-volume HUD; while set it overrides the mic icon.
+    targets: Arc<Mutex<AudioTargets>>,
+    hook: Option<HHOOK>,
+    /// Temporary volume HUD; while set it overrides the mic icon.
     hud: Option<HudState>,
 }
 
@@ -151,6 +172,7 @@ pub struct OverlayHandle {
     /// Some accessors below are used by the upcoming settings UI/tray stage.
     #[allow(dead_code)]
     locked: Arc<AtomicBool>,
+    targets: Arc<Mutex<AudioTargets>>,
 }
 
 #[allow(dead_code)]
@@ -158,16 +180,22 @@ impl OverlayHandle {
     pub fn spawn(options: OverlayOptions) -> Result<Self, String> {
         let locked = Arc::new(AtomicBool::new(options.locked));
         let thread_locked = Arc::clone(&locked);
+        let targets = Arc::new(Mutex::new(AudioTargets {
+            mic: options.mic_spec.clone(),
+            out: options.out_spec.clone(),
+        }));
+        let thread_targets = Arc::clone(&targets);
         let (ready_tx, ready_rx) = mpsc::channel::<Result<isize, String>>();
         let thread = thread::Builder::new()
             .name("overlay".to_string())
-            .spawn(move || overlay_thread(options, thread_locked, ready_tx))
+            .spawn(move || overlay_thread(options, thread_locked, thread_targets, ready_tx))
             .map_err(|e| format!("failed to spawn overlay thread: {e}"))?;
         match ready_rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(hwnd)) => Ok(Self {
                 hwnd,
                 thread: Some(thread),
                 locked,
+                targets,
             }),
             Ok(Err(e)) => {
                 let _ = thread.join();
@@ -228,11 +256,20 @@ impl OverlayHandle {
         self.post(MSG_RAISE, 0, 0);
     }
 
-    /// Shows the output-volume HUD for `HUD_DURATION_MS` (overrides the mic
-    /// icon temporarily and is shown even when the overlay visibility is
-    /// hidden).
-    pub fn show_hud(&self, percent: u8, muted: bool) {
-        let wparam = (percent.min(100) as usize) | ((muted as usize) << 8);
+    /// Updates the audio endpoints used by the mouse-wheel volume control.
+    pub fn set_audio_targets(&self, mic: String, out: String) {
+        if let Ok(mut targets) = self.targets.lock() {
+            targets.mic = mic;
+            targets.out = out;
+        }
+    }
+
+    /// Shows the volume HUD for `HUD_DURATION_MS` (overrides the mic icon
+    /// temporarily and is shown even when the overlay visibility is hidden).
+    pub fn show_hud(&self, percent: u8, muted: bool, kind: raster::HudKind) {
+        let wparam = (percent.min(100) as usize)
+            | ((muted as usize) << 8)
+            | ((kind == raster::HudKind::Mic) as usize) << 9;
         self.post(MSG_SHOW_HUD, wparam, 0);
     }
 
@@ -269,9 +306,10 @@ pub fn position_on_screen(x: i32, y: i32, size: u32) -> bool {
 fn overlay_thread(
     options: OverlayOptions,
     locked: Arc<AtomicBool>,
+    targets: Arc<Mutex<AudioTargets>>,
     ready_tx: mpsc::Sender<Result<isize, String>>,
 ) {
-    if let Err(e) = create_and_run(options, locked, &ready_tx) {
+    if let Err(e) = create_and_run(options, locked, targets, &ready_tx) {
         let _ = ready_tx.send(Err(e));
     }
 }
@@ -279,6 +317,7 @@ fn overlay_thread(
 fn create_and_run(
     options: OverlayOptions,
     locked: Arc<AtomicBool>,
+    targets: Arc<Mutex<AudioTargets>>,
     ready_tx: &mpsc::Sender<Result<isize, String>>,
 ) -> Result<(), String> {
     let hwnd = unsafe {
@@ -329,6 +368,8 @@ fn create_and_run(
             visibility: options.visibility,
             drag: None,
             locked_shared: locked,
+            targets,
+            hook: None,
             hud: None,
         });
         let state_ptr = Box::into_raw(state);
@@ -338,6 +379,10 @@ fn create_and_run(
         if options.locked {
             set_locked(state, true);
         }
+        // The wheel must work even when the overlay is click-through, so a
+        // low-level mouse hook watches for wheel events over the icon.
+        OVERLAY_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+        state.hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), None, 0).ok();
         let _ = SetTimer(Some(hwnd), TIMER_BLINK, TIMER_PERIOD_MS, None);
         let _ = paint(state);
         apply_visibility(state);
@@ -482,7 +527,7 @@ fn end_drag(state: &mut OverlayState) {
 fn paint(state: &OverlayState) -> Result<(), String> {
     let size = state.size;
     let pixels = match state.hud {
-        Some(hud) => raster::render_hud(size, hud.percent, hud.muted),
+        Some(hud) => raster::render_hud(size, hud.percent, hud.muted, hud.kind),
         None => raster::render(size, state.muted, state.blink_on, !state.locked),
     };
     let bmi = BITMAPINFO {
@@ -687,10 +732,58 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             };
             LRESULT(0)
         }
+        MSG_WHEEL => {
+            let delta = (wparam.0 as u16) as i16;
+            let steps = wheel_steps(delta);
+            let kind = if lparam.0 == 0 {
+                raster::HudKind::Mic
+            } else {
+                raster::HudKind::Output
+            };
+            let (flow, spec) = {
+                let (mic, out) = state
+                    .targets
+                    .lock()
+                    .map(|t| (t.mic.clone(), t.out.clone()))
+                    .unwrap_or_default();
+                if kind == raster::HudKind::Mic {
+                    (Flow::Input, mic)
+                } else {
+                    (Flow::Output, out)
+                }
+            };
+            if let Some((percent, muted)) = adjust_volume(flow, &spec, steps) {
+                let muted = if kind == raster::HudKind::Mic {
+                    state.muted
+                } else {
+                    muted
+                };
+                state.hud = Some(HudState {
+                    percent,
+                    muted,
+                    kind,
+                });
+                unsafe {
+                    let _ = SetTimer(Some(hwnd), TIMER_HUD, HUD_DURATION_MS, None);
+                }
+                apply_visibility(state);
+                let _ = paint(state);
+            }
+            LRESULT(0)
+        }
         MSG_SHOW_HUD => {
             let percent = ((wparam.0 & 0xFF) as u8).min(100);
             let muted = (wparam.0 >> 8) & 1 != 0;
-            state.hud = Some(HudState { percent, muted });
+            let kind = if (wparam.0 >> 9) & 1 != 0 {
+                raster::HudKind::Mic
+            } else {
+                raster::HudKind::Output
+            };
+            state.hud = Some(HudState {
+                percent,
+                muted,
+                kind,
+            });
             unsafe {
                 // SetTimer with an existing id restarts the countdown.
                 let _ = SetTimer(Some(hwnd), TIMER_HUD, HUD_DURATION_MS, None);
@@ -707,10 +800,136 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_BLINK);
                 let _ = KillTimer(Some(hwnd), TIMER_HUD);
+                if let Some(hook) = state.hook.take() {
+                    let _ = UnhookWindowsHookEx(hook);
+                }
+                let _ = OVERLAY_HWND.compare_exchange(
+                    hwnd.0 as isize,
+                    0,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                );
                 PostQuitMessage(0);
             }
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// Number of 5 % volume steps for a wheel delta (WHEEL_DELTA = 120).
+fn wheel_steps(delta: i16) -> i32 {
+    if delta == 0 {
+        return 0;
+    }
+    let steps = (delta.unsigned_abs() / 120).max(1) as i32;
+    if delta > 0 { steps } else { -steps }
+}
+
+/// Half of the overlay under a screen point: `Some(0)` = left (microphone),
+/// `Some(1)` = right (output), `None` = outside the circular badge.
+fn wheel_half_at_rect(rect: RECT, pt: POINT) -> Option<u8> {
+    let cx = (rect.left as f32 + rect.right as f32) / 2.0;
+    let cy = (rect.top as f32 + rect.bottom as f32) / 2.0;
+    let radius = (rect.right - rect.left) as f32 / 2.0 + 2.0;
+    let dx = pt.x as f32 - cx;
+    let dy = pt.y as f32 - cy;
+    if dx * dx + dy * dy > radius * radius {
+        return None;
+    }
+    Some(if pt.x < cx as i32 { 0 } else { 1 })
+}
+
+fn wheel_half_at(hwnd: HWND, pt: POINT) -> Option<u8> {
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
+    wheel_half_at_rect(rect, pt)
+}
+
+fn adjust_volume(flow: Flow, spec: &str, steps: i32) -> Option<(u8, bool)> {
+    if steps == 0 {
+        return None;
+    }
+    let current = audio::state_any(flow, spec).ok()?;
+    let base = current.volume.unwrap_or(0.5);
+    let next = (base + steps as f32 * WHEEL_VOLUME_STEP).clamp(0.0, 1.0);
+    let result = audio::set_volume_any(flow, spec, next).ok()?;
+    let percent = (next * 100.0).round().clamp(0.0, 100.0) as u8;
+    Some((percent, result.muted.unwrap_or(false)))
+}
+
+/// Low-level mouse hook: swallows wheel events over the visible overlay and
+/// forwards them to the window thread (the hook itself does no audio work).
+unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 && wparam.0 as u32 == WM_MOUSEWHEEL {
+        let raw = OVERLAY_HWND.load(Ordering::SeqCst);
+        if raw != 0 {
+            let hwnd = HWND(raw as *mut c_void);
+            if unsafe { IsWindowVisible(hwnd).as_bool() } {
+                let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+                if let Some(half) = wheel_half_at(hwnd, info.pt) {
+                    // In a WH_MOUSE_LL hook the wheel delta is in the high word
+                    // of MSLLHOOKSTRUCT::mouseData (wParam is just the message id).
+                    let delta = ((info.mouseData >> 16) & 0xFFFF) as u16 as i16;
+                    if delta != 0 {
+                        let _ = unsafe {
+                            PostMessageW(
+                                Some(hwnd),
+                                MSG_WHEEL,
+                                WPARAM(delta as u16 as usize),
+                                LPARAM(half as isize),
+                            )
+                        };
+                        return LRESULT(1);
+                    }
+                }
+            }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wheel_steps_sign_and_magnitude() {
+        assert_eq!(wheel_steps(0), 0);
+        assert_eq!(wheel_steps(120), 1);
+        assert_eq!(wheel_steps(-120), -1);
+        assert_eq!(wheel_steps(240), 2);
+        assert_eq!(wheel_steps(-240), -2);
+        assert_eq!(wheel_steps(30), 1, "high-resolution wheels move one step");
+        assert_eq!(wheel_steps(-30), -1);
+    }
+
+    #[test]
+    fn wheel_halves_and_disc_hit_test() {
+        let rect = RECT {
+            left: 100,
+            top: 200,
+            right: 180,
+            bottom: 280,
+        };
+        let p = |x, y| POINT { x, y };
+        assert_eq!(wheel_half_at_rect(rect, p(110, 240)), Some(0), "left = mic");
+        assert_eq!(
+            wheel_half_at_rect(rect, p(170, 240)),
+            Some(1),
+            "right = output"
+        );
+        assert_eq!(
+            wheel_half_at_rect(rect, p(140, 240)),
+            Some(1),
+            "exact centre counts as right"
+        );
+        assert_eq!(
+            wheel_half_at_rect(rect, p(101, 201)),
+            None,
+            "corner outside the disc"
+        );
+        assert_eq!(wheel_half_at_rect(rect, p(139, 239)), Some(0));
+        assert_eq!(wheel_half_at_rect(rect, p(141, 239)), Some(1));
     }
 }

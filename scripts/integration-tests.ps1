@@ -57,7 +57,7 @@ public static class It {
     }
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr h, bool altTab);
-    [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, int data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
@@ -358,6 +358,51 @@ try {
         Check "overlay HUD preview starts (--hud)" ($h -ne [IntPtr]::Zero -and $out -match 'hud=50%') $out
         $null = $p.WaitForExit(6000)
         Stop-Bg $p
+
+        # Mouse-wheel volume control on the overlay icon: right half raises
+        # output volume, left half lowers microphone volume; must also work
+        # while the overlay is locked (click-through).
+        $stIn = GetState "input"
+        $stOut = GetState "output"
+        if ($stIn -and $stOut -and $stIn.Volume -ne $null -and $stOut.Volume -ne $null) {
+            $null = Run $exe @("volume", "50", "output") 6000
+            $null = Run $exe @("volume", "40", "input") 6000
+            foreach ($lockMode in @($false, $true)) {
+                $ovArgs = @("overlay", "--pos", "400,300", "--size", "160", "--max-seconds", "8")
+                if ($lockMode) { $ovArgs += "--locked" }
+                $log = Join-Path $tmp "overlay_wheel"
+                $p = StartBg $exe $ovArgs $log
+                $h = [IntPtr]::Zero
+                $deadline = (Get-Date).AddMilliseconds(6000)
+                while ((Get-Date) -lt $deadline) {
+                    $h = [It]::FindClass("MicSwitchLiteOverlay")
+                    if ($h -ne [IntPtr]::Zero -and [It]::IsWindowVisible($h)) { break }
+                    Start-Sleep -Milliseconds 80
+                }
+                Start-Sleep -Milliseconds 450
+                [void][It]::SetCursorPos(520, 380)
+                Start-Sleep -Milliseconds 150
+                [It]::mouse_event(0x0800, 0, 0, 120, [UIntPtr]::Zero)
+                Start-Sleep -Milliseconds 600
+                $outAfter = (GetState "output").Volume
+                [void][It]::SetCursorPos(440, 380)
+                Start-Sleep -Milliseconds 150
+                [It]::mouse_event(0x0800, 0, 0, -120, [UIntPtr]::Zero)
+                Start-Sleep -Milliseconds 600
+                $inAfter = (GetState "input").Volume
+                $tag = if ($lockMode) { "locked overlay" } else { "overlay" }
+                Check "wheel right half raises output volume ($tag)" ($outAfter -ne $null -and [math]::Abs($outAfter - 55) -lt 1.6) "out=$outAfter"
+                Check "wheel left half lowers microphone volume ($tag)" ($inAfter -ne $null -and [math]::Abs($inAfter - 35) -lt 1.6) "in=$inAfter"
+                [void][It]::SetCursorPos(5, 5)
+                Stop-Bg $p
+                $null = Run $exe @("volume", "50", "output") 6000
+                $null = Run $exe @("volume", "40", "input") 6000
+            }
+            $null = Run $exe @("volume", "$([int][math]::Round($stOut.Volume))", "output") 6000
+            $null = Run $exe @("volume", "$([int][math]::Round($stIn.Volume))", "input") 6000
+        } else {
+            Skip "overlay wheel volume checks" "audio endpoints unavailable"
+        }
 
         # Transient state toast preview (opt-in OSD).
         $log = Join-Path $tmp "toast"

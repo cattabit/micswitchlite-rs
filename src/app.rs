@@ -38,7 +38,7 @@ use crate::config::{Config, HotkeyCfg, LoggingConfig, MuteMode};
 use crate::hotkey::{self, HotkeyDef, HotkeyEvent, HotkeyHandle, HotkeyMode, HotkeyState};
 use crate::i18n::{self, Key, Lang};
 use crate::log;
-use crate::overlay::{OverlayHandle, OverlayOptions, position_on_screen};
+use crate::overlay::{HudKind, OverlayHandle, OverlayOptions, position_on_screen};
 use crate::settings::{self, MSG_SETTINGS_DESTROYED, MSG_SETTINGS_STATE, SettingsContext};
 use crate::sound::{Notifier, SoundSpec};
 use crate::toast::StateToast;
@@ -820,6 +820,7 @@ impl Runtime {
                 handle.set_locked(overlay_cfg.locked);
                 handle.set_visibility(visibility);
                 handle.set_muted(muted);
+                handle.set_audio_targets(cfg.microphone.clone(), cfg.output_control.device.clone());
                 handle.raise();
                 if let Some((x, y)) = position {
                     handle.set_position(x, y);
@@ -832,6 +833,8 @@ impl Runtime {
                     locked: overlay_cfg.locked,
                     muted,
                     visibility,
+                    mic_spec: cfg.microphone.clone(),
+                    out_spec: cfg.output_control.device.clone(),
                 }) {
                     Ok(handle) => self.overlay = Some(handle),
                     Err(e) => {
@@ -931,7 +934,7 @@ impl Runtime {
                     "audio event: output volume -> {percent}% muted={muted}"
                 ));
                 if let Some(overlay) = &self.overlay {
-                    overlay.show_hud(percent, muted);
+                    overlay.show_hud(percent, muted, HudKind::Output);
                 }
             }
             AudioEvent::DevicesChanged(reason) => {

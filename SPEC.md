@@ -18,7 +18,7 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 | Mute modes | ToggleMute, PushToTalk, PushToMute; initial state Any/Mute/Unmute |
 | Hotkeys | Low-level hooks `WH_KEYBOARD_LL` + `WH_MOUSE_LL`; Click (toggle) and Hold; suppress; ignore modifiers; XButton1/2; separate hotkeys per action (main set + output set) |
 | Notifications | WAV only (own tones synthesized in-project, custom files allowed); playback via WASAPI shared mode on selected `IMMDevice`; per-playback volume by sample scaling; no MP3 |
-| Overlay | Own layered topmost window; lock = click-through; opacity; drag/resize; visibility Always/Never/WhenMuted/WhenUnmuted; `.ico`/`.png` icons only, no GIF; "live" indicator = blinking own icon drawn by app |
+| Overlay | Own layered topmost window; lock = click-through; opacity; drag/resize; visibility Always/Never/WhenMuted/WhenUnmuted; mouse wheel over the icon adjusts output volume (right half) / microphone volume (left half) with a speaker/mic HUD pictogram, also while locked (low-level mouse hook); `.ico`/`.png` icons only, no GIF; "live" indicator = blinking own icon drawn by app |
 | Tray | `Shell_NotifyIcon`, state icon + menu (Show / Mute-Unmute / Check for updates... / Exit) |
 | Settings UI | Raw Win32 controls + hotkey recorder |
 | Config | Own JSON in `%APPDATA%\MicSwitchLite\config.json`; **portable mode**: `portable.txt` next to the exe switches it to `config.json` in the exe folder (no `%APPDATA%` writes, window title `MicSwitchLite (portable)`); `--config <path>` overrides both; no import of old MicSwitch config |
@@ -65,7 +65,11 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 ## Next up
 
 - [ ] SignPath signing (free OSS code signing; application after public release)
-- [ ] Mouse-wheel control on the overlay icon: scrolling over the right half adjusts system (output) volume, scrolling over the left half adjusts microphone volume; a transient on-icon volume HUD (speaker vs microphone pictogram) shows which volume is changing (reuse the existing volume HUD animation; works in locked/click-through mode too, since the wheel is handled by the overlay window)
+
+## Done in 0.4.5
+
+- [x] Mouse-wheel volume control on the overlay icon: right half = system output volume, left half = microphone volume (5% per step); on-icon volume HUD with speaker/microphone pictogram; low-level mouse hook makes it work in locked/click-through mode too; CLI preview `--hud <0-100> --hud-kind out|mic`
+
 
 ## Done in 0.4.4
 

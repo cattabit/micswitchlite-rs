@@ -28,7 +28,7 @@ assets.
 | `src/hotkey/hook.rs` | `WH_KEYBOARD_LL` / `WH_MOUSE_LL` hook thread with its own message loop; delivers `HotkeyEvent`s through a channel. |
 | `src/hotkey/capture.rs` | One-shot gesture capture for the settings window (temporary hooks, modifier tracking from the hook stream, Esc cancel, timeout). |
 | `src/overlay/raster.rs` | SDF rasterizer producing premultiplied BGRA pixels (mic glyph, red slash, blinking dot, resize grip) and the output-volume HUD (7-segment digits, level bar, mute slash). |
-| `src/overlay/window.rs` | Layered topmost overlay window thread: `UpdateLayeredWindow`, drag/resize/lock, visibility modes, blink timer, temporary 2 s HUD timer, message API (`set_muted`, `set_size`, `set_position`, `raise`, `show_hud`, ...). |
+| `src/overlay/window.rs` | Layered topmost overlay window thread: `UpdateLayeredWindow`, drag/resize/lock, visibility modes, blink timer, temporary 2 s HUD timer, message API (`set_muted`, `set_size`, `set_position`, `raise`, `show_hud`, ...). ; low-level mouse hook for mouse-wheel volume control (right half = output, left half = microphone, works while click-through) with speaker/microphone HUD pictograms. |
 | `src/sound/synth.rs` | Tone generator (`beep:<hz>:<ms>`). |
 | `src/sound/wav.rs` | WAV decoder (PCM 8/16/24/32, float 32/64, EXTENSIBLE) + resampler/channel mapper. |
 | `src/sound/player.rs` | WASAPI shared-mode playback to a chosen/default render endpoint. |
@@ -53,7 +53,7 @@ UI thread                          Runtime thread                 Hook thread
 └───────────────────────┘         └──────────┬──────────┘
         ▲                                    │ commands (PostMessage)
         │ PostMessage WM_APP_MIC_STATE       ▼
-        │                          Overlay thread (layered window + timers: blink, 2 s HUD)
+        │                          Overlay thread (layered window + timers: blink, 2 s HUD + wheel hook)
         │                          Notifier worker (WASAPI playback)
         │                          Audio-events thread (MTA: IMMNotificationClient +
         │                            IAudioEndpointVolumeCallback → RtMsg::Audio)
@@ -82,8 +82,11 @@ UI thread                          Runtime thread                 Hook thread
   changes; `DevicesChanged` re-subscribes and re-reads the state.
 - **Watcher thread** stays as a 2 s safety-net poll of the microphone state and
   posts `External` only on change.
-- **Overlay thread** owns the layered window and its blink timer; all external
-  updates arrive as `PostMessageW` commands.
+- **Overlay thread** owns the layered window, its blink timer and a low-level
+  mouse hook that turns wheel events over the icon into 5 % output (right
+  half) or microphone (left half) volume steps; all external updates arrive as
+  `PostMessageW` commands. The 2 s HUD shows a speaker or microphone pictogram
+  depending on the source.
 - **Notifier worker** coalesces notifications (newest wins) and plays via
   WASAPI; a missing configured output falls back to the default device.
 - **Update workers** run in short-lived threads: check → `Box<UpdateOutcome>`

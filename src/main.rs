@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use action::{Action, ActionRunner};
 use audio::{Endpoint, Flow};
 use hotkey::{HotkeyDef, HotkeyGesture, HotkeyMode, HotkeyState};
-use overlay::{OverlayHandle, OverlayOptions, VisibilityMode as OverlayVisibility};
+use overlay::{HudKind, OverlayHandle, OverlayOptions, VisibilityMode as OverlayVisibility};
 use sound::{DEFAULT_MUTE_SOUND, DEFAULT_UNMUTE_SOUND, Notifier, SoundSpec};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -47,7 +47,7 @@ USAGE:
                          [--overlay-opacity 0-100] [--overlay-locked]
     micswitchlite overlay [--pos X,Y] [--size PX] [--opacity 0-100] [--locked]
                           [--muted] [--visibility always|never|when-muted|when-unmuted]
-                          [--hud <0-100>] [--max-seconds N]
+                          [--hud <0-100>] [--hud-kind out|mic] [--max-seconds N]
     micswitchlite inject --key <gesture> [--hold-ms <ms>]
     micswitchlite capture [--max-seconds <N>]
     micswitchlite icon --out <path> [--muted]
@@ -158,8 +158,10 @@ struct OverlayCliOptions {
     locked: bool,
     muted: bool,
     visibility: OverlayVisibility,
-    /// Preview the output-volume HUD at this percentage.
+    /// Preview the volume HUD at this percentage.
     hud: Option<u8>,
+    /// Which pictogram the HUD preview shows (output = speaker, mic = microphone).
+    hud_kind: HudKind,
     /// Preview the transient state toast (Some(true) = muted badge).
     toast: Option<bool>,
 }
@@ -171,7 +173,10 @@ impl OverlayCliOptions {
             None => "default top-right".to_string(),
         };
         let hud = match self.hud {
-            Some(percent) => format!(", hud={percent}%"),
+            Some(percent) => match self.hud_kind {
+                HudKind::Mic => format!(", hud={percent}% (mic)"),
+                HudKind::Output => format!(", hud={percent}%"),
+            },
             None => String::new(),
         };
         format!(
@@ -274,6 +279,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     let mut overlay_muted = false;
     let mut overlay_visibility: Option<OverlayVisibility> = None;
     let mut overlay_hud: Option<u8> = None;
+    let mut overlay_hud_kind = HudKind::Output;
     let mut overlay_toast: Option<bool> = None;
     let mut overlay_flag = false;
     let mut overlay_listen_pos: Option<(i32, i32)> = None;
@@ -420,6 +426,15 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                 let value = argv.get(i).ok_or("--hud requires a value 0-100")?;
                 overlay_hud = Some((parse_volume_percent(value, "--hud")? * 100.0).round() as u8);
             }
+            "--hud-kind" => {
+                i += 1;
+                let value = argv.get(i).ok_or("--hud-kind requires out|mic")?;
+                overlay_hud_kind = match value.as_str() {
+                    "out" | "output" => HudKind::Output,
+                    "mic" | "microphone" => HudKind::Mic,
+                    _ => return Err(format!("--hud-kind: unknown kind `{value}` (use out|mic)")),
+                };
+            }
             "--toast" => {
                 i += 1;
                 let value = argv.get(i).ok_or("--toast requires live|muted")?;
@@ -550,6 +565,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                     muted: false,
                     visibility: OverlayVisibility::Always,
                     hud: None,
+                    hud_kind: HudKind::Output,
                     toast: None,
                 })
             } else {
@@ -579,6 +595,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                 muted: overlay_muted,
                 visibility: overlay_visibility.unwrap_or(OverlayVisibility::Always),
                 hud: overlay_hud,
+                hud_kind: overlay_hud_kind,
                 toast: overlay_toast,
             },
             max_seconds,
@@ -818,6 +835,8 @@ fn run_overlay(options: OverlayCliOptions, max_seconds: Option<u64>) -> Result<(
         locked: options.locked,
         muted: options.muted,
         visibility: options.visibility,
+        mic_spec: String::new(),
+        out_spec: String::new(),
     })?;
     println!(
         "overlay: {} (hwnd={:#x})",
@@ -825,7 +844,7 @@ fn run_overlay(options: OverlayCliOptions, max_seconds: Option<u64>) -> Result<(
         overlay.hwnd()
     );
     if let Some(percent) = options.hud {
-        overlay.show_hud(percent, options.muted);
+        overlay.show_hud(percent, options.muted, options.hud_kind);
     }
     match max_seconds {
         Some(seconds) => std::thread::sleep(Duration::from_secs(seconds)),
@@ -905,6 +924,8 @@ fn run_listen(opts: ListenOptions<'_>) -> Result<(), String> {
                 locked: overlay_opts.locked,
                 muted: last_mic.unwrap_or(false),
                 visibility: overlay_opts.visibility,
+                mic_spec: String::new(),
+                out_spec: String::new(),
             })?;
             println!("overlay: {}", overlay_opts.describe());
             Some(handle)

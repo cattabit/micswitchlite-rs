@@ -3,6 +3,23 @@
 All notable changes to MicSwitchLite are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.5] — 2026-12-30
+
+### Added
+
+- **Mouse-wheel volume control on the overlay icon.** Scroll over the right
+  half of the icon to change system (output) volume, over the left half to
+  change microphone volume, 5% per wheel notch (clamped to 0–100%). The
+  volume HUD shown on the icon now carries a small pictogram — speaker for
+  output, microphone for input — so it is clear which volume is being
+  changed. A low-level mouse hook watches wheels over the icon, so it works
+  even when the overlay is locked (click-through). The CLI preview accepts
+  `--hud <0-100> --hud-kind out|mic`.
+- Integration tests cover both halves and the locked (click-through) case
+  (71 checks); 102 unit tests.
+
+[0.4.5]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.5
+
 ## [0.4.4] — 2026-12-30
 
 ### Fixed

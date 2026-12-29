@@ -6,4 +6,5 @@
 pub mod raster;
 mod window;
 
+pub use raster::HudKind;
 pub use window::{OverlayHandle, OverlayOptions, VisibilityMode, position_on_screen};

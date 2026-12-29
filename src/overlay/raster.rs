@@ -20,6 +20,29 @@ const DOT_ALPHA: f32 = 1.0;
 const GRIP: [f32; 3] = [1.0, 1.0, 1.0];
 const GRIP_ALPHA: f32 = 0.45;
 
+/// Which volume the HUD is showing (drawn as a small pictogram under the bar).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HudKind {
+    /// System / output volume (speaker pictogram).
+    Output,
+    /// Microphone input volume (microphone pictogram).
+    Mic,
+}
+
+/// Signed distance to a filled triangle (negative inside).
+fn sd_triangle(p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
+    let cross = |u: (f32, f32), v: (f32, f32)| u.0 * v.1 - u.1 * v.0;
+    let edge = |a: (f32, f32), b: (f32, f32)| cross((b.0 - a.0, b.1 - a.1), (p.0 - a.0, p.1 - a.1));
+    let c1 = edge(a, b);
+    let c2 = edge(b, c);
+    let c3 = edge(c, a);
+    let d = sd_segment(p.0, p.1, a.0, a.1, b.0, b.1)
+        .min(sd_segment(p.0, p.1, b.0, b.1, c.0, c.1))
+        .min(sd_segment(p.0, p.1, c.0, c.1, a.0, a.1));
+    let inside = (c1 >= 0.0 && c2 >= 0.0 && c3 >= 0.0) || (c1 <= 0.0 && c2 <= 0.0 && c3 <= 0.0);
+    if inside { -d } else { d }
+}
+
 fn sd_circle(px: f32, py: f32, cx: f32, cy: f32, r: f32) -> f32 {
     ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - r
 }
@@ -257,10 +280,11 @@ fn digit_distance(p: (f32, f32), rect: (f32, f32, f32, f32), t: f32, mask: u8) -
     d
 }
 
-/// Renders the output-volume HUD: percentage digits (7-segment), a level bar
-/// and a red slash on the bar while the output is muted. Same premultiplied
-/// BGRA layout as `render`.
-pub fn render_hud(size: u32, percent: u8, muted: bool) -> Vec<u8> {
+/// Renders the volume HUD: percentage digits (7-segment), a level bar, a red
+/// slash on the bar while muted, and a small pictogram under the bar showing
+/// whether output (speaker) or microphone volume is being changed. Same
+/// premultiplied BGRA layout as `render`.
+pub fn render_hud(size: u32, percent: u8, muted: bool, kind: HudKind) -> Vec<u8> {
     let size = size.clamp(MIN_SIZE, MAX_SIZE);
     let s = size as f32;
     let cx = s / 2.0;
@@ -271,21 +295,23 @@ pub fn render_hud(size: u32, percent: u8, muted: bool) -> Vec<u8> {
     let n = chars.len() as f32;
 
     // Digit geometry.
-    let h = 0.26 * s;
+    let h = 0.24 * s;
     let w = h * 0.56;
     let t = (h * 0.10).max(1.0);
     let gap = w * 0.32;
     let pct_w = w * 0.80;
     let total_w = n * w + n * gap + pct_w;
     let start_x = cx - total_w / 2.0;
-    let y0 = 0.165 * s;
+    let y0 = 0.115 * s;
     let y1 = y0 + h;
     // Bar geometry.
-    let bar_cy = 0.65 * s;
+    let bar_cy = 0.535 * s;
     let bar_hx = 0.29 * s;
-    let bar_hy = 0.045 * s;
+    let bar_hy = 0.040 * s;
     let inset = 0.012 * s;
     let frac = percent as f32 / 100.0;
+    // Source pictogram geometry (under the bar).
+    let glyph_cy = 0.775 * s;
 
     let mut out = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
@@ -359,10 +385,10 @@ pub fn render_hud(size: u32, percent: u8, muted: bool) -> Vec<u8> {
                     px,
                     py,
                     cx - 0.24 * s,
-                    bar_cy - 0.065 * s,
+                    bar_cy - 0.060 * s,
                     cx + 0.24 * s,
-                    bar_cy + 0.065 * s,
-                ) - 0.017 * s;
+                    bar_cy + 0.060 * s,
+                ) - 0.016 * s;
                 blend(SLASH, coverage(slash) * SLASH_ALPHA);
             } else if frac > 0.0 {
                 let inner_hx = bar_hx - inset;
@@ -373,6 +399,81 @@ pub fn render_hud(size: u32, percent: u8, muted: bool) -> Vec<u8> {
                 let fill = sd_rounded_box(px, py, fill_cx, bar_cy, fill_hx, inner_hy, rd);
                 blend(GLYPH, coverage(fill) * GLYPH_ALPHA);
             }
+
+            // Source pictogram: speaker (output) or microphone (input).
+            let glyph_d = match kind {
+                HudKind::Output => {
+                    let box_d = sd_rounded_box(
+                        px,
+                        py,
+                        cx - 0.095 * s,
+                        glyph_cy,
+                        0.030 * s,
+                        0.034 * s,
+                        0.010 * s,
+                    );
+                    let (x0, x1) = (cx - 0.068 * s, cx + 0.015 * s);
+                    let top = sd_triangle(
+                        (px, py),
+                        (x0, glyph_cy - 0.032 * s),
+                        (x0, glyph_cy + 0.032 * s),
+                        (x1, glyph_cy - 0.070 * s),
+                    );
+                    let bot = sd_triangle(
+                        (px, py),
+                        (x0, glyph_cy + 0.032 * s),
+                        (x1, glyph_cy + 0.070 * s),
+                        (x1, glyph_cy - 0.070 * s),
+                    );
+                    let wave_cx = cx + 0.030 * s;
+                    let w1 = sd_arc(
+                        (px, py),
+                        (wave_cx, glyph_cy),
+                        0.046 * s,
+                        0.010 * s,
+                        (-0.9, 0.9),
+                    );
+                    let w2 = sd_arc(
+                        (px, py),
+                        (wave_cx, glyph_cy),
+                        0.076 * s,
+                        0.010 * s,
+                        (-0.9, 0.9),
+                    );
+                    box_d.min(top).min(bot).min(w1).min(w2)
+                }
+                HudKind::Mic => {
+                    let body = sd_rounded_box(
+                        px,
+                        py,
+                        cx,
+                        glyph_cy - 0.026 * s,
+                        0.040 * s,
+                        0.066 * s,
+                        0.040 * s,
+                    );
+                    let arc = sd_arc(
+                        (px, py),
+                        (cx, glyph_cy - 0.006 * s),
+                        0.078 * s,
+                        0.014 * s,
+                        (0.10, std::f32::consts::PI - 0.10),
+                    );
+                    let stem =
+                        sd_segment(px, py, cx, glyph_cy + 0.066 * s, cx, glyph_cy + 0.092 * s)
+                            - 0.014 * s;
+                    let base = sd_segment(
+                        px,
+                        py,
+                        cx - 0.046 * s,
+                        glyph_cy + 0.092 * s,
+                        cx + 0.046 * s,
+                        glyph_cy + 0.092 * s,
+                    ) - 0.014 * s;
+                    body.min(arc).min(stem).min(base)
+                }
+            };
+            blend(RING, coverage(glyph_d) * 0.85);
 
             out.push((b * 255.0).round().clamp(0.0, 255.0) as u8);
             out.push((g * 255.0).round().clamp(0.0, 255.0) as u8);
@@ -522,14 +623,31 @@ mod tests {
     #[test]
     fn hud_renders_digits_bar_and_stays_deterministic() {
         for size in [MIN_SIZE, 64, DEFAULT_SIZE, MAX_SIZE] {
-            let buf = render_hud(size, 65, false);
+            let buf = render_hud(size, 65, false, HudKind::Output);
             assert_eq!(buf.len(), (size * size * 4) as usize);
         }
-        assert_eq!(render_hud(64, 40, false), render_hud(64, 40, false));
-        assert_ne!(render_hud(64, 40, false), render_hud(64, 70, false));
-        assert_ne!(render_hud(64, 40, false), render_hud(64, 40, true));
-        assert_ne!(render_hud(64, 40, false), render(64, false, false, false));
-        let buf = render_hud(64, 100, false);
+        assert_eq!(
+            render_hud(64, 40, false, HudKind::Output),
+            render_hud(64, 40, false, HudKind::Output)
+        );
+        assert_ne!(
+            render_hud(64, 40, false, HudKind::Output),
+            render_hud(64, 70, false, HudKind::Output)
+        );
+        assert_ne!(
+            render_hud(64, 40, false, HudKind::Output),
+            render_hud(64, 40, true, HudKind::Output)
+        );
+        assert_ne!(
+            render_hud(64, 40, false, HudKind::Output),
+            render_hud(64, 40, false, HudKind::Mic),
+            "output and mic HUDs differ by the pictogram"
+        );
+        assert_ne!(
+            render_hud(64, 40, false, HudKind::Output),
+            render(64, false, false, false)
+        );
+        let buf = render_hud(64, 100, false, HudKind::Output);
         for chunk in buf.chunks_exact(4) {
             let a = chunk[3] as u16;
             assert!(chunk[0] as u16 <= a + 1, "premultiplied b");
@@ -541,7 +659,7 @@ mod tests {
     #[test]
     fn hud_bar_fills_proportionally_and_muted_shows_red() {
         let size = 120;
-        let row = (0.65 * size as f32) as u32;
+        let row = (0.535 * size as f32) as u32;
         let bright = |buf: &[u8], from_x: u32, to_x: u32| -> usize {
             (from_x..to_x)
                 .filter(|&x| {
@@ -550,8 +668,8 @@ mod tests {
                 })
                 .count()
         };
-        let full = render_hud(size, 100, false);
-        let low = render_hud(size, 20, false);
+        let full = render_hud(size, 100, false, HudKind::Output);
+        let low = render_hud(size, 20, false, HudKind::Output);
         assert!(
             bright(&full, 20, 50) > 10,
             "100% fills the left half of the bar"
@@ -561,7 +679,7 @@ mod tests {
             "100% fills the right half of the bar"
         );
         assert_eq!(bright(&low, 70, 100), 0, "20% must not reach the right end");
-        let muted = render_hud(size, 100, true);
+        let muted = render_hud(size, 100, true, HudKind::Output);
         let is_red = |c: &[u8]| c[2] as i32 > c[0] as i32 + 40 && c[3] > 150;
         let reds = muted.chunks_exact(4).filter(|c| is_red(c)).count();
         assert!(reds > 30, "muted HUD shows red digits/slash, got {reds}");
