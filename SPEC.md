@@ -64,6 +64,7 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 
 ## Next up
 
+- [ ] **Transient on-screen state toast (Lenovo-style OSD)** — question/feature: on every actual microphone state change, pop up a large microphone badge centered horizontally in the lower quarter of the screen: mic turned ON → "live" microphone image fades in and dissolves smoothly; mic turned OFF → crossed-out (muted) microphone image at the same spot fades in and dissolves. Independent of the small corner overlay toggle (its own visibility/persistence, survives `overlay.enabled=false`), using the SDF rasterizer like the existing overlay/HUD (no image files).
 - [ ] **Live mic state on the window/taskbar icon**: the settings window title-bar and taskbar icon must mirror the tray icon — show the crossed-out (muted) microphone while the mic is muted and the normal icon while live (switch via `WM_SETICON` using the rasterized `make_icon` HICONs, not a static resource icon).
 - [ ] **Tray icon legibility**: make the tray icon slightly larger and draw the red "muted" slash a bit thicker so the state reads clearly at 16 px.
 - [ ] **Notification ordering when sounds are enabled** (anti-leak to the other party): off→on (unmute) plays the confirmation sound first and only switches the mic on after playback finishes; on→off (mute) mutes the mic immediately and plays the confirmation sound afterwards. Applies only while notification sounds are enabled.

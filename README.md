@@ -369,6 +369,9 @@ Done in 0.3.0 (UI/UX feedback round):
 
 Next:
 
+- Transient on-screen mic state toast (Lenovo OSD style): on ON/OFF, a large
+  microphone badge (live / crossed-out) fades in at the lower-quarter centre
+  of the screen and dissolves; independent of the corner overlay.
 - Live microphone state on the settings window title-bar and taskbar icon
   (crossed-out microphone while muted), matching the tray icon.
 - Tray icon: slightly larger icon and a thicker red "muted" slash for better
