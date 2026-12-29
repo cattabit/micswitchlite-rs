@@ -25,8 +25,14 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Package (release build, assets, size gate)
+      - name: Package x64 (release build, assets, size gate)
         run: pwsh -NoProfile -File scripts/package.ps1
+
+      - name: Add ARM64 Rust target
+        run: rustup target add aarch64-pc-windows-msvc
+
+      - name: Package ARM64 (cross-compiled MSVC, static CRT)
+        run: pwsh -NoProfile -File scripts/package.ps1 -Arch arm64 -Target aarch64-pc-windows-msvc -KeepDist
 
       - name: Resolve tag, verify version, build notes
         id: meta
@@ -41,7 +47,8 @@ jobs:
             throw "Tag $tag does not match Cargo.toml version $version (bump the version first)."
           }
           $hash = (Get-Content dist/micswitchlite.exe.sha256 -Raw).Trim()
-          $notes = "Automated release $tag (version $version). SHA-256 of micswitchlite.exe: $hash. Standard build keeps its settings in %APPDATA%\\MicSwitchLite; the portable zip (`MicSwitchLite-$version-portable.zip`) stores config.json next to the exe."
+          $armHash = (Get-Content dist/micswitchlite-arm64.exe.sha256 -Raw).Trim()
+          $notes = "Automated release $tag (version $version). Windows x64: micswitchlite.exe (SHA-256 $hash). Windows ARM64: micswitchlite-arm64.exe (SHA-256 $armHash). Standard build keeps its settings in %APPDATA%\\MicSwitchLite; the portable zips (MicSwitchLite-$version-portable.zip, MicSwitchLite-$version-arm64-portable.zip; stable copies MicSwitchLite-portable.zip / MicSwitchLite-arm64-portable.zip) store config.json next to the exe."
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "notes=$notes" >> $env:GITHUB_OUTPUT
           Write-Output "tag=$tag"
