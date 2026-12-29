@@ -18,6 +18,8 @@ All notable changes to MicSwitchLite are documented here. The project follows
 - Integration tests cover both halves and the locked (click-through) case
   (71 checks); 102 unit tests.
 
+Published: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.5
+
 [0.4.5]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.5
 
 ## [0.4.4] — 2026-12-30

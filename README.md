@@ -385,7 +385,7 @@ Releases are published at
 `github.com/cattabit/micswitchlite-rs/releases`; the updater consumes the
 `latest/download` redirect.
 
-Published: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.4
+Published: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.5
 
 ## Project metrics
 
@@ -393,8 +393,8 @@ Measured on the development machine (Windows 11, GNU toolchain), release build:
 
 | Metric | Value | Target |
 |---|---|---|
-| Executable size | x64: 1,217,536 bytes (~1189 KiB) GNU build, 1,211,904 bytes (~1183 KiB) CI MSVC build (0.4.4); ARM64: 1,164,800 bytes (~1138 KiB) MSVC build | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) |
-| Portable ZIP | x64 427,539 bytes, ARM64 404,863 bytes (CI 0.4.4) | — | — | — |
+| Executable size | x64: 1,222,656 bytes (~1194 KiB) GNU build, 1,222,144 bytes (~1194 KiB) CI MSVC build (0.4.5); ARM64: 1,169,920 bytes (~1143 KiB) MSVC build | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) |
+| Portable ZIP | x64 431,329 bytes, ARM64 407,651 bytes (CI 0.4.5) | — | — | — | — |
 | `list input` start time | median 32.5 ms (first run after build ~120 ms incl. AV scan) | < 60 ms warm |
 | Tray app idle memory | 14.1 MiB working set / 2.5 MiB private | < 15 MiB |
 | Unit tests | 99 | — |
@@ -442,7 +442,7 @@ Next:
 
 Verified on a clean Windows 10 1903 VM (VB-Cable loopback, no VC++
 Redistributable installed): `scripts/integration-tests.ps1` → **53 passed,
-0 failed, 0 skipped** with the 0.3.0 MSVC release asset (0.4.0 re-run 65/65; 0.4.4 local 66 passed / 1 skipped — the hover check is skipped when another top-most window owns the foreground).
+0 failed, 0 skipped** with the 0.3.0 MSVC release asset (0.4.0 re-run 65/65; 0.4.5 local 71/71).
 
 ## License
 
