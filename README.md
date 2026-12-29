@@ -288,14 +288,14 @@ cargo clippy --all-targets -- -D warnings
 
 ## Testing
 
-- **Unit tests** — `cargo test` (97 tests): gesture parsing, action state
+- **Unit tests** — `cargo test` (99 tests): gesture parsing, action state
   machine, audio helpers, WAV parsing, sinc resampler, rasterizer invariants,
   config defaults/validation/portable paths, i18n tables (18 languages × all
   keys, placeholder slots, RTL flags, LANGID mapping), size snapping to 10 px,
-  SHA-256 vectors, version comparison, URL parsing, icon container layout,
-  updater helpers.
+  state-toast fade curve and position, SHA-256 vectors, version comparison,
+  URL parsing, icon container layout, updater helpers.
 - **Integration tests** — `scripts/integration-tests.ps1` drives the release
-  binary end to end on a real desktop (53 checks):
+  binary end to end on a real desktop (65 checks):
   - audio CLI roundtrips (mute/unmute/toggle/volume/play, state restored),
   - global hotkeys via `listen` + `inject` (click, push-to-mute hold,
     XButton, Pause),
@@ -305,7 +305,11 @@ cargo clippy --all-targets -- -D warnings
     advanced hotkeys), tray menu toggle, output-volume hotkey, minimize-on-close,
     tray Show, clean exit, config persistence, opt-in file logging, COM audio
     events for external mute changes and the HUD event, version in the window
-    title, live language switch (rebuilds the window in Russian),
+    title, live language switch (rebuilds the window in Russian), tooltip
+    control ownership, Tab walking all 52 tab stops in order, Esc hiding and
+    tray restore, Hide-when-minimized, opt-in state toast appearing/fading,
+    window icon switching with mic state, pre-unmute anti-leak ordering log,
+    state toast CLI preview (--toast),
   - portable mode: title suffix, config created next to the exe, `%APPDATA%`
     untouched,
   - updater against a local HTTP feed (`--check`, `--install` with checksum,
@@ -341,62 +345,48 @@ Measured on the development machine (Windows 11, GNU toolchain), release build:
 
 | Metric | Value | Target |
 |---|---|---|
-| Executable size | 1,122,816 bytes (~1097 KiB) GNU build; 1,118,208 bytes (~1092 KiB) CI MSVC build (0.3.0) | ≤ 3 MiB gate (goal 1.5 MiB) |
-| Portable ZIP | 385,539 bytes (local); 394,899 bytes (CI release) | — |
-| `list input` start time | median 32.9 ms (first run after build ~120 ms incl. AV scan) | < 60 ms warm |
-| Tray app idle memory | 13.7 MiB working set / 2.4 MiB private | < 15 MiB |
-| Unit tests | 97 | — |
-| Integration checks | 53 | — |
+| Executable size | 1,216,000 bytes (~1188 KiB) GNU build; CI MSVC build (0.4.0) — see release asset | ≤ 3 MiB gate (goal 1.5 MiB) |
+| Portable ZIP | 416,481 bytes (0.4.0 local) | — |
+| `list input` start time | median 32.5 ms (first run after build ~120 ms incl. AV scan) | < 60 ms warm |
+| Tray app idle memory | 14.1 MiB working set / 2.5 MiB private | < 15 MiB |
+| Unit tests | 99 | — |
+| Integration checks | 65 | — |
 
 Size history by stage: 301 KB (MVP CLI) → 371 KB (+ hotkeys) → 409→425 KB
 (+ sounds, overlay) → 576 KB (+ tray app, settings, config, serde) →
 1,030 KB (+ updater, WinHTTP, icon/version resources) → 1,036 KB (+ volume HUD,
 file logging, COM audio events) → 1,097 KB (+ 18 UI languages, group boxes,
-default Windows font).
+default Windows font) → 1,188 KB (+ tooltips, state toast, updater dialog
+strings, keyboard navigation, live window icon).
 
 ## Roadmap
 
-Done in 0.3.0 (UI/UX feedback round):
+Done in 0.4.0 (backlog round):
 
-- Application version in the settings window title (`MicSwitchLite 0.3.0`).
-- Default Windows UI font everywhere, no bold text.
-- Native Windows group boxes (`BS_GROUPBOX`) instead of `— Section —` labels.
-- 18 UI languages (English, Русский, Українська, 简体中文, 日本語, 한국어, Español,
-  Français, Deutsch, Português (Brasil), Italiano, Türkçe, Tiếng Việt, Bahasa
-  Indonesia, हिन्दी, العربية, עברית, संस्कृतम्) with a language selector,
-  system-language default and right-to-left layout for Arabic and Hebrew.
-- Overlay size slider and corner drag-resize in 10 px steps.
+- Esc hides (minimizes) the settings window; hotkey capture keeps its own Esc.
+- "Hide when minimized": drop the taskbar button while minimized; restore from
+  the tray icon.
+- Hover tooltips explaining every setting (localized, native tooltip control),
+  including the sound spec format (`beep:440:90` = tone Hz : duration ms).
+- Keyboard-only navigation: Tab reaches every control in order (52 tab stops,
+  radio group as one stop), verified by an integration test.
+- Transient on-screen mic state toast (Lenovo OSD style), opt-in via its own
+  checkbox (`state_toast.enabled`, off by default).
+- Live microphone state on the window title-bar and taskbar icon.
+- Tray icon: bigger glyph and thicker red "muted" slash.
+- Notification ordering when sounds are enabled: unmuting plays the
+  confirmation sound first and switches the mic on after playback; muting
+  switches the mic off first and plays the sound afterwards.
+- Localized updater dialogs.
+- Custom `.ico` files via config (`icons.live`, `icons.muted`).
 
 Next:
 
-- Esc in the settings window minimizes it (same as Close with minimize-on-close;
-  hotkey capture keeps owning Esc while it is active).
-- "Hide when minimized": drop the taskbar button while minimized; restore the
-  window from the tray icon.
-- Hover tooltips explaining every setting (localized, native tooltip control).
-- Keyboard-only navigation: verify Tab order reaches every control, and add an
-  integration test walking the focus through all tab stops.
-- Transient on-screen mic state toast (Lenovo OSD style): on ON/OFF, a large
-  microphone badge (live / crossed-out) fades in at the lower-quarter centre
-  of the screen and dissolves; independent of the corner overlay; **optional**
-  (opt-in via a separate checkbox in settings, off by default).
-- Live microphone state on the settings window title-bar and taskbar icon
-  (crossed-out microphone while muted), matching the tray icon.
-- Tray icon: slightly larger icon and a thicker red "muted" slash for better
-  readability at 16 px.
-- Notification ordering when notification sounds are enabled: unmuting plays the
-  confirmation sound first and switches the mic on only after playback ends;
-  muting switches the mic off first and plays the sound afterwards (so the other
-  party never hears the beeps).
-- Tooltip in settings explaining the sound spec format (`beep:440:90` =
-  `beep:<tone Hz>:<duration ms>`, plus the WAV/`@file` form).
-- Localize the updater dialogs
-- Custom icon files as an alternative to the rasterized glyph
 - Code signing via SignPath Foundation
 
 Verified on a clean Windows 10 1903 VM (VB-Cable loopback, no VC++
 Redistributable installed): `scripts/integration-tests.ps1` → **53 passed,
-0 failed, 0 skipped** with the MSVC release asset.
+0 failed, 0 skipped** with the 0.3.0 MSVC release asset (0.4.0 re-run 65/65).
 
 ## License
 

@@ -21,13 +21,14 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_GROUPBOX,
     CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, CreateWindowExW,
-    DefWindowProcW, DestroyWindow, EN_CHANGE, ES_AUTOHSCROLL, EnumChildWindows, GWLP_USERDATA,
-    GetClientRect, GetDlgItem, GetWindowLongPtrW, GetWindowTextW, HMENU, IDC_ARROW, LoadCursorW,
-    NONCLIENTMETRICSW, PostMessageW, RegisterClassExW, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW,
-    SendMessageW, SetWindowLongPtrW, SetWindowTextW, SystemParametersInfoW, WINDOW_EX_STYLE,
-    WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORSTATIC, WM_DESTROY, WM_HSCROLL, WM_NCCREATE,
-    WM_NCDESTROY, WM_SETFONT, WNDCLASSEXW, WS_CHILD, WS_EX_RTLREADING, WS_GROUP, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    DefWindowProcW, DestroyWindow, EN_CHANGE, ES_AUTOHSCROLL, EnumChildWindows, GWL_STYLE,
+    GWLP_USERDATA, GetClientRect, GetDlgItem, GetWindowLongPtrW, GetWindowTextW, HMENU,
+    HWND_BOTTOM, HWND_TOP, IDC_ARROW, LoadCursorW, NONCLIENTMETRICSW, PostMessageW,
+    RegisterClassExW, SPI_GETNONCLIENTMETRICS, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, SystemParametersInfoW,
+    WINDOW_EX_STYLE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORSTATIC, WM_DESTROY,
+    WM_HSCROLL, WM_NCCREATE, WM_NCDESTROY, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WS_CHILD,
+    WS_EX_RTLREADING, WS_GROUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::BOOL;
 use windows::core::{PCWSTR, w};
@@ -38,7 +39,8 @@ use crate::hotkey;
 use crate::i18n::{self, Key, Lang};
 use crate::sound::SoundSpec;
 
-use windows::Win32::UI::WindowsAndMessaging::CREATESTRUCTW;
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::WindowsAndMessaging::{CREATESTRUCTW, HICON};
 
 pub const MSG_SETTINGS_STATE: u32 = 0x8000 + 30;
 pub const MSG_SETTINGS_DESTROYED: u32 = 0x8000 + 31;
@@ -53,6 +55,12 @@ const TBM_SETPAGESIZE: u32 = 0x0417;
 const TBS_HORZ: u32 = 0;
 /// Overlay size slider and drag-resize step in pixels.
 const SIZE_STEP: i32 = 10;
+
+thread_local! {
+    /// When the last hotkey capture finished (its Esc must not minimize).
+    static LAST_CAPTURE: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
+}
 
 thread_local! {
     /// RTL layout state used while a settings window is being built:
@@ -76,6 +84,10 @@ fn is_mirrored() -> bool {
 thread_local! {
     /// Temporarily suppress `WS_EX_RTLREADING` (numeric / latin value labels).
     static NO_RTL_READING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Controls and group boxes created during the current build, in creation
+    /// order (used to establish the Tab order and group box z-order).
+    static CREATED: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
+    static GROUPS: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn is_rtl_reading() -> bool {
@@ -123,6 +135,20 @@ const ID_BTN_CLOSE: i32 = 190;
 const ID_BTN_EXIT: i32 = 191;
 const ID_STATUS: i32 = 192;
 const ID_LANG: i32 = 200;
+const ID_HIDE_MIN_ON: i32 = 201;
+const ID_STATE_TOAST: i32 = 202;
+
+// Dialog manager notifications (IsDialogMessage).
+const IDOK: i32 = 1;
+const IDCANCEL: i32 = 2;
+
+// Tooltips (comctl32).
+const TTM_ADDTOOLW: u32 = 0x0400 + 50;
+const TTM_SETMAXTIPWIDTH: u32 = 0x0400 + 24;
+const TTS_ALWAYSTIP: u32 = 0x01;
+const TTS_NOPREFIX: u32 = 0x02;
+const TTF_IDISHWND: u32 = 0x0001;
+const TTF_SUBCLASS: u32 = 0x0010;
 
 const CLASS_NAME: PCWSTR = w!("MicSwitchLiteSettings");
 
@@ -171,6 +197,11 @@ struct SettingsState {
     mic_muted: Option<bool>,
     lang: Lang,
     font: HFONT,
+    /// First tab stop, focused when the window is activated.
+    first_tab: HWND,
+    tooltip: HWND,
+    /// Owns the wide strings passed to the tooltip control.
+    tip_texts: Vec<Vec<u16>>,
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -331,6 +362,7 @@ fn make_control(
     w: i32,
     h: i32,
     id: i32,
+    tabstop: bool,
 ) -> HWND {
     let x = mirror_x(x, w);
     let ex = if is_rtl_reading() {
@@ -338,13 +370,14 @@ fn make_control(
     } else {
         WINDOW_EX_STYLE(0)
     };
-    unsafe {
+    let tabs = if tabstop { WS_TABSTOP.0 } else { 0 };
+    let handle = unsafe {
         CreateWindowExW(
             ex,
             class,
             text,
             windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
-                style | WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0,
+                style | WS_CHILD.0 | WS_VISIBLE.0 | tabs,
             ),
             x,
             y,
@@ -356,7 +389,11 @@ fn make_control(
             None,
         )
         .unwrap_or_default()
+    };
+    if !handle.0.is_null() {
+        CREATED.with(|c| c.borrow_mut().push(handle));
     }
+    handle
 }
 
 fn label(parent: HWND, text: &str, x: i32, y: i32, w: i32, id: i32) -> HWND {
@@ -370,6 +407,7 @@ fn label(parent: HWND, text: &str, x: i32, y: i32, w: i32, id: i32) -> HWND {
         w,
         18,
         id,
+        false,
     )
 }
 
@@ -391,6 +429,7 @@ fn push_button(parent: HWND, text: &str, x: i32, y: i32, w: i32, h: i32, id: i32
         w,
         h,
         id,
+        true,
     )
 }
 
@@ -405,6 +444,7 @@ fn checkbox(parent: HWND, text: &str, x: i32, y: i32, w: i32, id: i32) {
         w,
         20,
         id,
+        true,
     );
 }
 
@@ -420,6 +460,7 @@ fn radio(parent: HWND, text: &str, x: i32, y: i32, w: i32, id: i32, group_start:
         w,
         20,
         id,
+        group_start,
     );
 }
 
@@ -434,6 +475,7 @@ fn combo(parent: HWND, x: i32, y: i32, w: i32, id: i32) {
         w,
         220,
         id,
+        true,
     );
 }
 
@@ -448,6 +490,7 @@ fn edit(parent: HWND, x: i32, y: i32, w: i32, id: i32) {
         w,
         20,
         id,
+        true,
     );
 }
 
@@ -462,6 +505,7 @@ fn slider(parent: HWND, x: i32, y: i32, w: i32, id: i32) {
         w,
         28,
         id,
+        true,
     );
 }
 
@@ -474,8 +518,8 @@ fn group_box(parent: HWND, text: &str, x: i32, y: i32, w: i32, h: i32) {
     } else {
         WINDOW_EX_STYLE(0)
     };
-    unsafe {
-        let _ = CreateWindowExW(
+    let handle = unsafe {
+        CreateWindowExW(
             ex,
             w!("BUTTON"),
             PCWSTR(wide(text).as_ptr()),
@@ -490,7 +534,11 @@ fn group_box(parent: HWND, text: &str, x: i32, y: i32, w: i32, h: i32) {
             None,
             None,
             None,
-        );
+        )
+        .unwrap_or_default()
+    };
+    if !handle.0.is_null() {
+        GROUPS.with(|c| c.borrow_mut().push(handle));
     }
 }
 
@@ -549,7 +597,7 @@ fn fill(template: &str, value: &str) -> String {
 }
 
 /// Builds all child controls for a fresh window and fills them from config.
-fn build_controls(state: &SettingsState) {
+fn build_controls(state: &mut SettingsState) {
     let hwnd = state.hwnd;
     let l = state.lang;
     let s = |k: Key| i18n::t(l, k);
@@ -604,7 +652,7 @@ fn build_controls(state: &SettingsState) {
     combo(hwnd, cx, 276, cw, ID_NOTIF_OUTPUT);
 
     // Overlay group.
-    group_box(hwnd, s(Key::GrpOverlay), 12, 316, 488, 164);
+    group_box(hwnd, s(Key::GrpOverlay), 12, 316, 488, 190);
     checkbox(
         hwnd,
         s(Key::ChkOverlayShow),
@@ -629,14 +677,23 @@ fn build_controls(state: &SettingsState) {
         450,
         ID_OVERLAY_LOCKED,
     );
+    checkbox(hwnd, s(Key::ChkStateToast), lx, 478, 450, ID_STATE_TOAST);
 
     // Application group.
-    group_box(hwnd, s(Key::GrpApplication), 12, 488, 488, 120);
-    checkbox(hwnd, s(Key::ChkMinOnClose), lx, 514, 220, ID_MIN_ON_CLOSE);
-    checkbox(hwnd, s(Key::ChkStartMin), 252, 514, 220, ID_START_MIN);
-    checkbox(hwnd, s(Key::ChkRunAtLogin), lx, 540, 220, ID_RUN_AT_LOGIN);
-    label(hwnd, s(Key::LblLanguage), lx, 570, lw, 0);
-    combo(hwnd, cx, 566, 236, ID_LANG);
+    group_box(hwnd, s(Key::GrpApplication), 12, 514, 488, 118);
+    checkbox(hwnd, s(Key::ChkMinOnClose), lx, 540, 220, ID_MIN_ON_CLOSE);
+    checkbox(
+        hwnd,
+        s(Key::ChkHideMinimized),
+        252,
+        540,
+        228,
+        ID_HIDE_MIN_ON,
+    );
+    checkbox(hwnd, s(Key::ChkStartMin), lx, 566, 220, ID_START_MIN);
+    checkbox(hwnd, s(Key::ChkRunAtLogin), 252, 566, 228, ID_RUN_AT_LOGIN);
+    label(hwnd, s(Key::LblLanguage), lx, 598, lw, 0);
+    combo(hwnd, cx, 594, 236, ID_LANG);
 
     // ---------------- right column ----------------
     let rx = 524;
@@ -687,15 +744,179 @@ fn build_controls(state: &SettingsState) {
     }
 
     // Bottom row.
-    push_button(hwnd, s(Key::BtnClose), 648, 616, 140, 28, ID_BTN_CLOSE);
-    push_button(hwnd, s(Key::BtnExit), 798, 616, 146, 28, ID_BTN_EXIT);
-    label(hwnd, "", 16, 622, 660, ID_STATUS);
+    push_button(hwnd, s(Key::BtnClose), 648, 642, 140, 28, ID_BTN_CLOSE);
+    push_button(hwnd, s(Key::BtnExit), 798, 642, 146, 28, ID_BTN_EXIT);
+    label(hwnd, "", 16, 648, 660, ID_STATUS);
 
     // Native default Windows font for the window and every child control.
     apply_font(hwnd, state.font);
 
+    // Tab order (z-order of tab-stop siblings) and group-box paint order.
+    arrange_controls(state);
+
+    // Tooltips for every setting (native tooltip control, localized).
+    build_tooltips(state);
+
     // Values.
     init_values(state, &config);
+}
+
+/// Restores creation order as the Tab order: children are created top-most in
+/// z-order, so they are re-stacked in reverse; group boxes go to the bottom
+/// (painted first, never covering their children) and do not take tab stops.
+fn arrange_controls(state: &mut SettingsState) {
+    let controls = CREATED.with(|c| c.borrow().clone());
+    let groups = GROUPS.with(|c| c.borrow().clone());
+    unsafe {
+        for h in controls.iter().rev() {
+            let _ = SetWindowPos(
+                *h,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+        for g in &groups {
+            let _ = SetWindowPos(
+                *g,
+                Some(HWND_BOTTOM),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+    CREATED.with(|c| c.borrow_mut().clear());
+    GROUPS.with(|c| c.borrow_mut().clear());
+    state.first_tab = controls
+        .iter()
+        .copied()
+        .find(|h| unsafe { GetWindowLongPtrW(*h, GWL_STYLE) as u32 & WS_TABSTOP.0 != 0 })
+        .unwrap_or_default();
+}
+
+#[repr(C)]
+#[allow(clippy::upper_case_acronyms)]
+struct TTTOOLINFOW {
+    cb_size: u32,
+    u_flags: u32,
+    hwnd: HWND,
+    u_id: usize,
+    rect: RECT,
+    hinst: windows::Win32::Foundation::HINSTANCE,
+    lpsz_text: *mut u16,
+    l_param: isize,
+    lp_reserved: *mut c_void,
+}
+
+fn add_tooltip(state: &mut SettingsState, id: i32, text: &str) {
+    if state.tooltip.0.is_null() {
+        return;
+    }
+    let Ok(ctrl) = (unsafe { GetDlgItem(Some(state.hwnd), id) }) else {
+        return;
+    };
+    let w = wide(text);
+    state.tip_texts.push(w);
+    let ptr = state.tip_texts.last_mut().unwrap().as_mut_ptr();
+    let info = TTTOOLINFOW {
+        cb_size: size_of::<TTTOOLINFOW>() as u32,
+        u_flags: TTF_IDISHWND | TTF_SUBCLASS,
+        hwnd: state.hwnd,
+        u_id: ctrl.0 as usize,
+        rect: RECT::default(),
+        hinst: Default::default(),
+        lpsz_text: ptr,
+        l_param: 0,
+        lp_reserved: std::ptr::null_mut(),
+    };
+    unsafe {
+        SendMessageW(
+            state.tooltip,
+            TTM_ADDTOOLW,
+            Some(WPARAM(0)),
+            Some(LPARAM(&info as *const TTTOOLINFOW as isize)),
+        );
+    }
+}
+
+/// Creates the tooltip control owned by the settings window and attaches a
+/// localized tooltip to every setting control.
+fn build_tooltips(state: &mut SettingsState) {
+    let hwnd = state.hwnd;
+    let tip = unsafe {
+        let tip = CreateWindowExW(
+            windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST,
+            w!("tooltips_class32"),
+            PCWSTR::null(),
+            windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
+                windows::Win32::UI::WindowsAndMessaging::WS_POPUP.0 | TTS_ALWAYSTIP | TTS_NOPREFIX,
+            ),
+            0,
+            0,
+            0,
+            0,
+            Some(hwnd),
+            None,
+            None,
+            None,
+        )
+        .unwrap_or_default();
+        if !tip.0.is_null() {
+            SendMessageW(tip, TTM_SETMAXTIPWIDTH, Some(WPARAM(0)), Some(LPARAM(360)));
+        }
+        tip
+    };
+    state.tooltip = tip;
+    let l = state.lang;
+    let mut specs: Vec<(i32, Key)> = vec![
+        (ID_MIC_COMBO, Key::TipMicrophone),
+        (ID_MUTED_CHECK, Key::TipMuted),
+        (ID_MIC_VOL_ENABLE, Key::TipMicVolume),
+        (ID_MIC_VOL, Key::TipMicVolSlider),
+        (ID_NOTIF_ENABLE, Key::TipNotifEnable),
+        (ID_NOTIF_MUTE_EDIT, Key::TipSoundMuted),
+        (ID_NOTIF_UNMUTE_EDIT, Key::TipSoundUnmuted),
+        (ID_NOTIF_VOL, Key::TipNotifVolume),
+        (ID_NOTIF_OUTPUT, Key::TipNotifOutput),
+        (ID_OVERLAY_ENABLE, Key::TipOverlayShow),
+        (ID_OVERLAY_VIS, Key::TipOverlayVis),
+        (ID_OVERLAY_OPACITY, Key::TipOverlayOpacity),
+        (ID_OVERLAY_SIZE, Key::TipOverlaySize),
+        (ID_OVERLAY_LOCKED, Key::TipOverlayLock),
+        (ID_STATE_TOAST, Key::TipStateToast),
+        (ID_MIN_ON_CLOSE, Key::TipMinOnClose),
+        (ID_HIDE_MIN_ON, Key::TipHideMinimized),
+        (ID_START_MIN, Key::TipStartMin),
+        (ID_RUN_AT_LOGIN, Key::TipRunAtLogin),
+        (ID_LANG, Key::TipLanguage),
+        (ID_MODE_TOGGLE, Key::TipModeToggle),
+        (ID_MODE_PTT, Key::TipModePtt),
+        (ID_MODE_PTM, Key::TipModePtm),
+        (ID_HK_MAIN, Key::TipHotkey),
+        (ID_HK_ALT, Key::TipAlternative),
+        (ID_HK_SUPPRESS, Key::TipSuppress),
+        (ID_HK_IGNORE, Key::TipIgnoreMods),
+        (ID_HK_ADVANCED, Key::TipAdvanced),
+        (ID_OUT_ENABLE, Key::TipOutputEnable),
+        (ID_OUT_DEVICE, Key::TipOutputDevice),
+        (ID_BTN_CLOSE, Key::TipClose),
+        (ID_BTN_EXIT, Key::TipExit),
+    ];
+    for i in 0..5 {
+        specs.push((ID_HK_EXTRA_BASE + i * 2, Key::TipHkSlot));
+        specs.push((ID_HK_EXTRA_BASE + i * 2 + 1, Key::TipHkSlot));
+        specs.push((ID_OUT_BASE + i * 2, Key::TipOutputSlot));
+        specs.push((ID_OUT_BASE + i * 2 + 1, Key::TipOutputSlot));
+    }
+    for (id, key) in specs {
+        add_tooltip(state, id, i18n::t(l, key));
+    }
 }
 
 fn init_values(state: &SettingsState, config: &Config) {
@@ -770,8 +991,10 @@ fn init_values(state: &SettingsState, config: &Config) {
     set_check(hwnd, ID_HK_ADVANCED, config.advanced_hotkeys_enabled);
     set_check(hwnd, ID_OUT_ENABLE, config.output_control.enabled);
     set_check(hwnd, ID_MIN_ON_CLOSE, config.minimize_on_close);
+    set_check(hwnd, ID_HIDE_MIN_ON, config.hide_when_minimized);
     set_check(hwnd, ID_START_MIN, config.start_minimized);
     set_check(hwnd, ID_RUN_AT_LOGIN, crate::autostart::is_enabled());
+    set_check(hwnd, ID_STATE_TOAST, config.state_toast.enabled);
 
     // Radios.
     let mode_id = match config.mute_mode {
@@ -954,7 +1177,9 @@ fn collect_config(state: &SettingsState) -> Config {
     }
 
     cfg.minimize_on_close = get_check(hwnd, ID_MIN_ON_CLOSE);
+    cfg.hide_when_minimized = get_check(hwnd, ID_HIDE_MIN_ON);
     cfg.start_minimized = get_check(hwnd, ID_START_MIN);
+    cfg.state_toast.enabled = get_check(hwnd, ID_STATE_TOAST);
     cfg.run_at_login = get_check(hwnd, ID_RUN_AT_LOGIN);
     cfg.language = match combo_index(hwnd, ID_LANG) {
         Some(0) | None => String::new(),
@@ -1023,7 +1248,9 @@ fn capture_hotkey(state: &SettingsState, button_id: i32) {
         ID_STATUS,
         i18n::t(state.lang, Key::StatusCaptureHint),
     );
-    match hotkey::capture::capture(Duration::from_secs(6)) {
+    let capture_result = hotkey::capture::capture(Duration::from_secs(6));
+    LAST_CAPTURE.with(|c| c.set(Some(std::time::Instant::now())));
+    match capture_result {
         Ok(Some(gesture)) => {
             let text = gesture.to_string();
             let mut cfg = state.ctx.config.lock().unwrap().clone();
@@ -1251,6 +1478,42 @@ fn handle_command(state: &mut SettingsState, id: i32, code: u32) {
     }
 }
 
+/// Close button / Esc behavior: hide to tray when "minimize on close" is on,
+/// otherwise destroy the window.
+fn close_or_minimize(state: &SettingsState) {
+    let minimize = state.ctx.config.lock().unwrap().minimize_on_close;
+    unsafe {
+        if minimize {
+            let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(state.hwnd, SW_HIDE);
+        } else {
+            let _ = DestroyWindow(state.hwnd);
+        }
+    }
+}
+
+/// Updates the window/taskbar icon to match the microphone state.
+pub fn update_state_icon(hwnd: HWND, muted: bool, live: HICON, muted_icon: HICON) {
+    let icon = if muted { muted_icon } else { live };
+    if icon.0.is_null() {
+        return;
+    }
+    unsafe {
+        // ICON_BIG = 1, ICON_SMALL = 0, WM_SETICON = 0x0080.
+        SendMessageW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::WM_SETICON,
+            Some(WPARAM(1)),
+            Some(LPARAM(icon.0 as isize)),
+        );
+        SendMessageW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::WM_SETICON,
+            Some(WPARAM(0)),
+            Some(LPARAM(icon.0 as isize)),
+        );
+    }
+}
+
 unsafe extern "system" fn settings_proc(
     hwnd: HWND,
     msg: u32,
@@ -1276,6 +1539,9 @@ unsafe extern "system" fn settings_proc(
             if !ptr.is_null() {
                 let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 let state = Box::from_raw(ptr);
+                if !state.tooltip.0.is_null() {
+                    let _ = DestroyWindow(state.tooltip);
+                }
                 if !state.font.0.is_null() {
                     let _ = DeleteObject(HGDIOBJ(state.font.0));
                 }
@@ -1323,7 +1589,43 @@ unsafe extern "system" fn settings_proc(
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
+            if id == IDCANCEL {
+                // Esc (via IsDialogMessage) behaves like Close; ignore the Esc
+                // that belonged to a hotkey capture that just finished.
+                let recent = LAST_CAPTURE.with(|c| {
+                    let recent = c
+                        .get()
+                        .is_some_and(|t| t.elapsed() < Duration::from_millis(350));
+                    c.set(None);
+                    recent
+                });
+                if !recent {
+                    close_or_minimize(state);
+                }
+                return LRESULT(0);
+            }
+            if id == IDOK {
+                return LRESULT(0);
+            }
             handle_command(state, id, code);
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            if (wparam.0 & 0xFFFF) != 0 && !state.first_tab.0.is_null() {
+                unsafe {
+                    let _ = SetFocus(Some(state.first_tab));
+                }
+            }
+            LRESULT(0)
+        }
+        WM_SIZE => {
+            // "Hide when minimized": drop the taskbar button while minimized.
+            let minimize = wparam.0 as u32 == 1; // SIZE_MINIMIZED
+            if minimize && state.ctx.config.lock().unwrap().hide_when_minimized {
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, SW_HIDE);
+                }
+            }
             LRESULT(0)
         }
         WM_HSCROLL => {
@@ -1361,14 +1663,7 @@ unsafe extern "system" fn settings_proc(
             LRESULT(0)
         }
         WM_CLOSE => {
-            let minimize = state.ctx.config.lock().unwrap().minimize_on_close;
-            if minimize {
-                unsafe {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, SW_HIDE);
-                }
-            } else {
-                let _ = unsafe { DestroyWindow(hwnd) };
-            }
+            close_or_minimize(state);
             LRESULT(0)
         }
         WM_DESTROY => LRESULT(0),
@@ -1444,6 +1739,9 @@ pub fn create(owner: HWND, ctx: Arc<SettingsContext>) -> Result<HWND, String> {
             mic_muted: None,
             lang,
             font: HFONT::default(),
+            first_tab: HWND::default(),
+            tooltip: HWND::default(),
+            tip_texts: Vec::new(),
         });
         let state_ptr = Box::into_raw(state);
         let style = windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
@@ -1473,7 +1771,7 @@ pub fn create(owner: HWND, ctx: Arc<SettingsContext>) -> Result<HWND, String> {
             120,
             80,
             1040,
-            710,
+            730,
             None,
             None,
             Some(instance),
@@ -1493,7 +1791,12 @@ pub fn create(owner: HWND, ctx: Arc<SettingsContext>) -> Result<HWND, String> {
 /// Shows / hides the settings window.
 pub fn show(hwnd: HWND) {
     unsafe {
-        let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, SW_SHOW);
+        // SW_SHOWNORMAL: restores the window even if it was minimized and
+        // hidden ("hide when minimized") or only hidden to the tray.
+        let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        );
         let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
     }
 }

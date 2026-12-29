@@ -22,11 +22,11 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HICON,
-    IDC_ARROW, IDYES, LoadCursorW, MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_OK,
-    MB_YESNO, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SetForegroundWindow, TranslateMessage, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_POWERBROADCAST, WM_RBUTTONUP, WNDCLASSEXW,
-    WS_OVERLAPPEDWINDOW,
+    IDC_ARROW, IDYES, IsChild, IsDialogMessageW, LoadCursorW, MB_ICONINFORMATION, MB_ICONQUESTION,
+    MB_ICONWARNING, MB_OK, MB_YESNO, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SetForegroundWindow, TranslateMessage, WM_COMMAND, WM_CONTEXTMENU,
+    WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_POWERBROADCAST, WM_RBUTTONUP,
+    WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -40,6 +40,7 @@ use crate::log;
 use crate::overlay::{OverlayHandle, OverlayOptions, position_on_screen};
 use crate::settings::{self, MSG_SETTINGS_DESTROYED, MSG_SETTINGS_STATE, SettingsContext};
 use crate::sound::{Notifier, SoundSpec};
+use crate::toast::StateToast;
 use crate::tray::{self, CMD_CHECK_UPDATE, CMD_EXIT, CMD_SHOW, CMD_TOGGLE_MUTE, TrayIcon};
 use crate::update;
 
@@ -115,9 +116,10 @@ fn spawn_update_check(hwnd: HWND) {
             post_update_outcome(HWND(hwnd_isize as *mut c_void), outcome);
         });
     if let Err(error) = spawned {
+        let lang = current_lang();
         show_message(
             hwnd,
-            &format!("Cannot start update check: {error}"),
+            &fill1(i18n::t(lang, Key::UpdStartCheckFailed), &error.to_string()),
             MB_OK | MB_ICONWARNING,
         );
     }
@@ -136,35 +138,42 @@ fn spawn_update_install(hwnd: HWND) {
             post_update_outcome(HWND(hwnd_isize as *mut c_void), outcome);
         });
     if let Err(error) = spawned {
+        let lang = current_lang();
         show_message(
             hwnd,
-            &format!("Cannot start update: {error}"),
+            &fill1(
+                i18n::t(lang, Key::UpdStartInstallFailed),
+                &error.to_string(),
+            ),
             MB_OK | MB_ICONWARNING,
         );
     }
 }
 
 fn finish_update_ui(hwnd: HWND, outcome: UpdateOutcome) {
+    let lang = current_lang();
     match outcome {
         UpdateOutcome::Checked(status) => {
             if status.newer {
-                let text = format!(
-                    "Version {} is available (current {}).\n\nInstall it now and restart?",
-                    status.latest, status.current
+                let text = fill2(
+                    i18n::t(lang, Key::UpdInstallQuestion),
+                    &status.latest,
+                    &status.current,
                 );
                 if show_message(hwnd, &text, MB_YESNO | MB_ICONQUESTION) == IDYES.0 {
                     spawn_update_install(hwnd);
                 }
             } else {
-                let text = format!("You are up to date (version {}).", status.current);
+                let text = fill1(i18n::t(lang, Key::UpdUpToDate), &status.current);
                 show_message(hwnd, &text, MB_OK | MB_ICONINFORMATION);
             }
         }
         UpdateOutcome::Installed(report) => {
             if let Err(error) = update::restart_self() {
-                let text = format!(
-                    "Version {} was installed, but the app could not restart: {error}",
-                    report.version
+                let text = fill2(
+                    i18n::t(lang, Key::UpdRestartFailed),
+                    &report.version,
+                    &error,
                 );
                 show_message(hwnd, &text, MB_OK | MB_ICONWARNING);
                 return;
@@ -174,7 +183,7 @@ fn finish_update_ui(hwnd: HWND, outcome: UpdateOutcome) {
         UpdateOutcome::Error(error) => {
             show_message(
                 hwnd,
-                &format!("Update failed: {error}"),
+                &fill1(i18n::t(lang, Key::UpdFailed), &error),
                 MB_OK | MB_ICONWARNING,
             );
         }
@@ -192,6 +201,16 @@ enum RtMsg {
 
 fn wide_i18n(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Replaces the first `{}` placeholder.
+fn fill1(template: &str, a: &str) -> String {
+    template.replacen("{}", a, 1)
+}
+
+/// Replaces two `{}` placeholders in order.
+fn fill2(template: &str, a: &str, b: &str) -> String {
+    template.replacen("{}", a, 1).replacen("{}", b, 1)
 }
 
 /// Log file location: explicit config path, otherwise next to the config file.
@@ -401,6 +420,7 @@ fn update_tray_state(muted: bool) {
             let tip = i18n::t(lang, if muted { Key::TrayMuted } else { Key::TrayLive });
             app.tray.update(icon, tip);
             if let Some(settings_hwnd) = app.hwnd_settings {
+                settings::update_state_icon(settings_hwnd, muted, app.icon_live, app.icon_muted);
                 unsafe {
                     let _ = PostMessageW(
                         Some(settings_hwnd),
@@ -423,6 +443,7 @@ fn show_settings_window() {
         return;
     };
     if let Some(hwnd) = app.hwnd_settings {
+        settings::update_state_icon(hwnd, app.mic_muted, app.icon_live, app.icon_muted);
         settings::show(hwnd);
         return;
     }
@@ -478,6 +499,7 @@ fn show_settings_window() {
         Ok(hwnd) => {
             app.hwnd_settings = Some(hwnd);
             app.settings_ctx = Some(ctx);
+            settings::update_state_icon(hwnd, app.mic_muted, app.icon_live, app.icon_muted);
             settings::show(hwnd);
             unsafe {
                 let _ = SetForegroundWindow(hwnd);
@@ -485,10 +507,11 @@ fn show_settings_window() {
         }
         Err(e) => {
             eprintln!("settings window failed: {e}");
+            let text = wide_i18n(i18n::t(current_lang(), Key::DlgSettingsFailed));
             unsafe {
                 let _ = MessageBoxW(
                     Some(tray_hwnd),
-                    w!("Cannot open the settings window"),
+                    PCWSTR(text.as_ptr()),
                     w!("MicSwitchLite"),
                     MB_OK | MB_ICONWARNING,
                 );
@@ -529,6 +552,10 @@ struct Runtime {
     overlay: Option<OverlayHandle>,
     notifier: Option<Notifier>,
     notify_specs: Option<(SoundSpec, SoundSpec)>,
+    /// Synchronous unmute confirmation sound for anti-leak ordering.
+    pre_unmute_sound: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Opt-in transient on-screen mic state indicator.
+    toast: Option<StateToast>,
     audio_watch: Option<AudioWatch>,
     last_mic: Option<bool>,
 }
@@ -556,6 +583,8 @@ impl Runtime {
             overlay: None,
             notifier: None,
             notify_specs: None,
+            pre_unmute_sound: None,
+            toast: None,
             audio_watch: Some(audio_watch),
             last_mic: None,
         }
@@ -577,6 +606,11 @@ impl Runtime {
         self.last_mic = Some(muted);
         if let Some(overlay) = &self.overlay {
             overlay.set_muted(muted);
+        }
+        if changed {
+            if let Some(toast) = &self.toast {
+                toast.show(muted);
+            }
         }
         if allow_sound && changed {
             if let (Some(notifier), Some((mute_spec, unmute_spec))) =
@@ -625,10 +659,12 @@ impl Runtime {
                 ignore_modifiers: slot.ignore_modifiers,
             });
         }
-        self.runners.insert(
-            id,
-            ActionRunner::with_devices(action, mic_spec.to_string(), out_spec.to_string()),
-        );
+        let mut runner =
+            ActionRunner::with_devices(action, mic_spec.to_string(), out_spec.to_string());
+        if let Some(hook) = self.pre_unmute_sound.clone() {
+            runner.set_before_unmute(Box::new(move || hook()));
+        }
+        self.runners.insert(id, runner);
     }
 
     fn apply_config(&mut self) {
@@ -655,6 +691,28 @@ impl Runtime {
             cfg.overlay.size,
             cfg.logging.enabled
         ));
+
+        // Anti-leak ordering: build the synchronous unmute confirmation sound
+        // (played before the mic is switched on when notifications are on).
+        self.pre_unmute_sound = if cfg.notifications.enabled {
+            let volume = cfg.notifications.volume as f32 / 100.0;
+            let output = if cfg.notifications.output.trim().is_empty() {
+                None
+            } else {
+                Some(cfg.notifications.output.clone())
+            };
+            match SoundSpec::parse(&cfg.notifications.unmute_sound).and_then(|spec| spec.load()) {
+                Ok(clip) => Some(Arc::new(move || {
+                    log::info("notification: pre-unmute sound before unmute");
+                    if let Err(e) = crate::sound::play(output.as_deref(), &clip, volume) {
+                        log::error(&format!("pre-unmute sound failed: {e}"));
+                    }
+                })),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
 
         // Drop previous hooks/runners first.
         self.hooks = None;
@@ -805,6 +863,18 @@ impl Runtime {
             self.notify_specs = None;
         }
 
+        // Opt-in transient on-screen state indicator.
+        if cfg.state_toast.enabled {
+            if self.toast.is_none() {
+                match StateToast::start() {
+                    Ok(toast) => self.toast = Some(toast),
+                    Err(e) => log::error(&format!("state toast failed: {e}")),
+                }
+            }
+        } else {
+            self.toast = None;
+        }
+
         // Event-driven audio watcher follows the configured endpoints.
         if let Some(watch) = &self.audio_watch {
             watch.resubscribe(WatchSpec {
@@ -830,7 +900,9 @@ impl Runtime {
                 ));
                 if let Some(muted) = report.mic_muted {
                     if self.last_mic != Some(muted) {
-                        self.apply_mic_state(muted, true);
+                        // The pre-unmute sound already played before the state
+                        // change, so do not play the unmute sound a second time.
+                        self.apply_mic_state(muted, !report.pre_sound);
                     } else {
                         self.last_mic = Some(muted);
                     }
@@ -926,11 +998,24 @@ impl Runtime {
                 }
                 RtMsg::ToggleMute => {
                     let spec = self.config.lock().unwrap().microphone.clone();
+                    // Anti-leak ordering for the tray toggle too: when unmuting,
+                    // play the confirmation sound before switching the mic on.
+                    let mut pre_sound = false;
+                    if audio::state_any(Flow::Input, &spec)
+                        .ok()
+                        .and_then(|ep| ep.muted)
+                        == Some(true)
+                    {
+                        if let Some(hook) = self.pre_unmute_sound.clone() {
+                            hook();
+                            pre_sound = true;
+                        }
+                    }
                     match audio::toggle_mute_any(Flow::Input, &spec) {
                         Ok(ep) => {
                             log::info(&format!("tray toggle: {}", ep.describe()));
                             if let Some(muted) = ep.muted {
-                                self.apply_mic_state(muted, true);
+                                self.apply_mic_state(muted, !pre_sound);
                             }
                         }
                         Err(e) => {
@@ -1007,6 +1092,18 @@ fn create_tray_window() -> Result<HWND, String> {
 }
 
 /// Runs the tray application (blocks until exit).
+/// Custom `.ico` from the config when it loads, otherwise the built-in glyph.
+fn make_or_load_icon(path: &str, muted: bool) -> Result<HICON, String> {
+    let path = path.trim();
+    if !path.is_empty() {
+        if let Some(icon) = tray::load_icon_file(path, 32) {
+            return Ok(icon);
+        }
+        log::error(&format!("custom icon could not be loaded: {path}"));
+    }
+    tray::make_icon(32, muted).map_err(|e| format!("icon: {e}"))
+}
+
 pub fn run(options: AppOptions) -> Result<(), String> {
     // When relaunched right after an in-place update, wait for the old
     // process to exit (it holds the single-instance mutex and the exe image).
@@ -1078,10 +1175,12 @@ pub fn run(options: AppOptions) -> Result<(), String> {
             crate::config::is_portable()
         ));
     }
+    let custom_live = config.icons.live.clone();
+    let custom_muted = config.icons.muted.clone();
     let config = Arc::new(Mutex::new(config));
 
-    let icon_live = tray::make_icon(32, false).map_err(|e| format!("icon: {e}"))?;
-    let icon_muted = tray::make_icon(32, true).map_err(|e| format!("icon: {e}"))?;
+    let icon_live = make_or_load_icon(&custom_live, false)?;
+    let icon_muted = make_or_load_icon(&custom_muted, true)?;
 
     let tray_hwnd = create_tray_window()?;
 
@@ -1171,6 +1270,18 @@ pub fn run(options: AppOptions) -> Result<(), String> {
         let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
         if ret.0 <= 0 {
             break;
+        }
+        // Keyboard navigation (Tab / Shift+Tab / arrows / Space / Esc / Enter)
+        // for the settings window through the standard dialog manager.
+        let settings_hwnd = APP
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().and_then(|app| app.hwnd_settings));
+        if let Some(settings) = settings_hwnd {
+            let belongs = msg.hwnd == settings || unsafe { IsChild(settings, msg.hwnd).as_bool() };
+            if belongs && unsafe { IsDialogMessageW(settings, &msg).as_bool() } {
+                continue;
+            }
         }
         unsafe {
             let _ = TranslateMessage(&msg);

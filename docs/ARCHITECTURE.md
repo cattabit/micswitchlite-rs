@@ -20,6 +20,7 @@ assets.
 | `src/audio.rs` | Core Audio: endpoint enumeration, mute / volume get-set, device-spec resolution, `all` aggregation, volume repeat helper. COM initialized per call (STA, tolerates an already-initialized MTA thread). |
 | `src/audio_events.rs` | Event-driven watcher on a dedicated MTA thread: `IMMNotificationClient` (device topology) + `IAudioEndpointVolumeCallback` (mute/volume on the watched input and output endpoints); forwards `AudioEvent`s to the runtime. |
 | `src/log.rs` | Opt-in file logger: local-time timestamps (`GetLocalTime`), size-based rotation, thread-safe, silent no-op until configured. |
+| `src/toast.rs` | Opt-in transient on-screen state indicator (Lenovo-style OSD): click-through layered window on its own thread, 192 px badge drawn by the SDF rasterizer, fade-in/hold/fade-out animation (`overlay --toast live|muted` for preview). |
 | `src/action.rs` | Action definitions (mic/output actions, click vs hold), `ActionRunner` state machine, volume hold thread, `ActionReport`. |
 | `src/inject.rs` | `SendInput` synthetic input (keyboard, mouse buttons, XButtons). |
 | `src/hotkey/gesture.rs` | Gesture parser / key names, modifier bits, display formatting. |

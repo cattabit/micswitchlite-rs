@@ -55,6 +55,34 @@ public static class It {
         if (h == IntPtr.Zero) return "";
         var sb = new StringBuilder(512); GetWindowTextW(h, sb, 512); return sb.ToString();
     }
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO { public uint cbSize, flags; public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret; public int l, t, r, b; }
+    [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint tid, ref GUITHREADINFO info);
+    public static IntPtr FocusOf(IntPtr h) {
+        uint pid; uint tid = GetWindowThreadProcessId(h, out pid);
+        var gi = new GUITHREADINFO(); gi.cbSize = (uint)Marshal.SizeOf(typeof(GUITHREADINFO));
+        if (!GetGUIThreadInfo(tid, ref gi)) return IntPtr.Zero;
+        return gi.hwndFocus;
+    }
+    public static IntPtr GetIconBig(IntPtr h) {
+        return SendMessageW(h, 0x007F, new IntPtr(1), IntPtr.Zero); // WM_GETICON ICON_BIG
+    }
+    public delegate bool EnumWinProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWinProc cb, IntPtr l);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    public static IntPtr FindOwnedClass(IntPtr owner, string cls) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            if (GetWindow(h, 4) != owner) return true; // GW_OWNER
+            var sb = new StringBuilder(64); GetClassNameW(h, sb, 64);
+            if (sb.ToString() == cls) { found = h; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
 }
 "@
 [void][It]::SetProcessDpiAwarenessContext([IntPtr](-4))
@@ -325,6 +353,24 @@ try {
         Check "overlay HUD preview starts (--hud)" ($h -ne [IntPtr]::Zero -and $out -match 'hud=50%') $out
         $null = $p.WaitForExit(6000)
         Stop-Bg $p
+
+        # Transient state toast preview (opt-in OSD).
+        $log = Join-Path $tmp "toast"
+        $p = StartBg $exe @("overlay", "--toast", "muted", "--max-seconds", "1") $log
+        $toastHwnd = [IntPtr]::Zero
+        $toastVisible = $false
+        $deadline = (Get-Date).AddMilliseconds(6000)
+        while ((Get-Date) -lt $deadline) {
+            $toastHwnd = [It]::FindClass("MicSwitchLiteToast")
+            if ($toastHwnd -ne [IntPtr]::Zero -and [It]::IsWindowVisible($toastHwnd)) { $toastVisible = $true; break }
+            Start-Sleep -Milliseconds 50
+        }
+        $out = Read-BgLog $log
+        Check "state toast preview shows while animating (--toast)" $toastVisible
+        $null = $p.WaitForExit(9000)
+        $out = Read-BgLog $log
+        Check "state toast preview finishes cleanly" ($out -match 'toast: muted shown') $out
+        Stop-Bg $p
     }
 
     # ---------------------------------------------------------------- tray app
@@ -500,6 +546,96 @@ try {
         $title1 = if ($swNew -ne [IntPtr]::Zero) { [It]::TitleOf($swNew) } else { "" }
         Check "title keeps version after language switch" ($title1 -match '^MicSwitchLite \d+\.\d+\.\d+$') "title='$title1'"
         if ($swNew -ne [IntPtr]::Zero) { $sw = $swNew }
+
+        # --- keyboard-only navigation, tooltips, Esc, hide-when-minimized, state toast, icons
+        $tip = [It]::FindOwnedClass($sw, "tooltips_class32")
+        Check "settings window owns a native tooltip control" ($tip -ne [IntPtr]::Zero)
+
+        [void][It]::SetForegroundWindow($sw)
+        Start-Sleep -Milliseconds 350
+        $visited = New-Object System.Collections.Generic.List[int]
+        for ($n = 0; $n -lt 60; $n++) {
+            $f = [It]::FocusOf($sw)
+            if ($f -eq [IntPtr]::Zero) { break }
+            $id = [It]::GetDlgCtrlID($f)
+            if ($visited.Count -gt 5 -and $id -eq $visited[0]) { break }
+            $visited.Add($id)
+            [void][It]::PostMessageW($f, 0x0100, [IntPtr]9, [IntPtr]0x00010001) # WM_KEYDOWN Tab
+            Start-Sleep -Milliseconds 90
+        }
+        $expectedTabs = @(100,102,103,104,110,111,112,113,114,115,117,120,121,122,124,126,202,180,201,181,182,200,130,133,134,135,136,137,140,141,142,143,144,145,146,147,148,149,160,161,162,163,164,165,166,167,168,169,170,171,190,191)
+        $rot = ($visited -join ',')
+        $exp = ($expectedTabs -join ',')
+        $tabOk = ($visited.Count -eq $expectedTabs.Count -and (($rot + ',' + $rot).Contains($exp)))
+        Check "Tab walks every setting in order (52 stops, radios once)" $tabOk ("visited=" + $rot)
+
+        # Esc hides the window like Close (minimize on close).
+        $f = [It]::FocusOf($sw)
+        if ($f -eq [IntPtr]::Zero) { $f = $sw }
+        [void][It]::PostMessageW($f, 0x0100, [IntPtr]0x1B, [IntPtr]0x00010001) # WM_KEYDOWN Esc
+        Start-Sleep -Milliseconds 600
+        Check "Esc hides the settings window" (-not [It]::IsWindowVisible($sw))
+        [void][It]::PostMessageW($tray, 0x0111, [IntPtr]1, [IntPtr]::Zero) # CMD_SHOW
+        $reopened = $false
+        $deadline = (Get-Date).AddMilliseconds(3000)
+        while ((Get-Date) -lt $deadline) { if ([It]::IsWindowVisible($sw)) { $reopened = $true; break }; Start-Sleep -Milliseconds 80 }
+        Check "tray Show restores the window after Esc" $reopened
+
+        # "Hide when minimized": minimizing drops the window (and its taskbar button).
+        $hideMin = [It]::GetDlgItem($sw, 201)
+        [void][It]::SendMessageW($hideMin, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) # toggle on
+        Start-Sleep -Milliseconds 250
+        [void][It]::ShowWindow($sw, 6) # SW_MINIMIZE
+        $hiddenMin = $false
+        $deadline = (Get-Date).AddMilliseconds(3000)
+        while ((Get-Date) -lt $deadline) { if (-not [It]::IsWindowVisible($sw)) { $hiddenMin = $true; break }; Start-Sleep -Milliseconds 80 }
+        Check "Hide when minimized hides the window on minimize" $hiddenMin
+        [void][It]::PostMessageW($tray, 0x0111, [IntPtr]1, [IntPtr]::Zero)
+        $restored = $false
+        $deadline = (Get-Date).AddMilliseconds(3000)
+        while ((Get-Date) -lt $deadline) { if ([It]::IsWindowVisible($sw)) { $restored = $true; break }; Start-Sleep -Milliseconds 80 }
+        Check "tray Show restores a hidden minimized window" $restored
+
+        # Opt-in state toast appears on a real state change and fades out.
+        $toastOpt = [It]::GetDlgItem($sw, 202)
+        [void][It]::SendMessageW($toastOpt, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) # enable state toast
+        Start-Sleep -Milliseconds 250
+        $st0 = GetState
+        if ($st0 -and $st0.Muted -eq $true) { $null = Run $exe @("unmute") 6000; Start-Sleep -Milliseconds 300 }
+        $null = Run $exe @("inject", "--key", "Ctrl+Alt+Shift+F11", "--hold-ms", "120") 5000
+        $sawToast = $false
+        $deadline = (Get-Date).AddMilliseconds(3000)
+        while ((Get-Date) -lt $deadline) {
+            $th = [It]::FindClass("MicSwitchLiteToast")
+            if ($th -ne [IntPtr]::Zero -and [It]::IsWindowVisible($th)) { $sawToast = $true; break }
+            Start-Sleep -Milliseconds 40
+        }
+        Check "state toast appears on mic state change (opt-in checkbox)" $sawToast
+        $toastGone = $false
+        $deadline = (Get-Date).AddMilliseconds(4000)
+        while ((Get-Date) -lt $deadline) {
+            $th = [It]::FindClass("MicSwitchLiteToast")
+            if ($th -eq [IntPtr]::Zero -or -not [It]::IsWindowVisible($th)) { $toastGone = $true; break }
+            Start-Sleep -Milliseconds 80
+        }
+        Check "state toast fades out by itself" $toastGone
+        $null = Run $exe @("inject", "--key", "Ctrl+Alt+Shift+F11", "--hold-ms", "120") 5000
+        Start-Sleep -Milliseconds 500
+
+        # Window/taskbar icon follows the mic state; unmute via hotkey plays the
+        # pre-unmute confirmation sound first (anti-leak ordering).
+        $null = Run $exe @("mute") 6000
+        Start-Sleep -Milliseconds 500
+        $iconMuted = [It]::GetIconBig($sw)
+        $null = Run $exe @("inject", "--key", "Ctrl+Alt+Shift+F11", "--hold-ms", "120") 5000
+        $liveAgain = $false
+        $deadline = (Get-Date).AddMilliseconds(2500)
+        while ((Get-Date) -lt $deadline) { $s = GetState; if ($s -and $s.Muted -eq $false) { $liveAgain = $true; break }; Start-Sleep -Milliseconds 70 }
+        Start-Sleep -Milliseconds 400
+        $iconLive = [It]::GetIconBig($sw)
+        Check "window/taskbar icon switches with mic state" ($liveAgain -and $iconMuted -ne [IntPtr]::Zero -and $iconLive -ne [IntPtr]::Zero -and $iconMuted -ne $iconLive) ("muted=$iconMuted live=$iconLive")
+        $logText = if (Test-Path $logPath) { Get-Content $logPath -Raw } else { "" }
+        Check "pre-unmute sound runs before unmute (anti-leak)" ($logText -match 'notification: pre-unmute sound before unmute')
 
         $close = [It]::GetDlgItem($sw, 190)
         [void][It]::SendMessageW($close, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) # BM_CLICK Close

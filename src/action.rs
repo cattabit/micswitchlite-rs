@@ -75,6 +75,9 @@ pub struct ActionReport {
     pub line: String,
     /// Resulting microphone mute state, when the action touched the mic.
     pub mic_muted: Option<bool>,
+    /// True when the pre-unmute confirmation sound was played synchronously
+    /// before unmuting (so the runtime must not play the unmute sound again).
+    pub pre_sound: bool,
 }
 
 /// Executes one action as hotkey edges arrive. Keeps the (optional) repeating
@@ -87,6 +90,9 @@ pub struct ActionRunner {
     out_spec: String,
     volume_held: Arc<AtomicBool>,
     volume_thread: Option<JoinHandle<()>>,
+    /// Called synchronously before an action that actually unmutes the mic
+    /// (anti-leak ordering: the confirmation sound must finish first).
+    before_unmute: Option<Box<dyn FnMut() + Send>>,
 }
 
 impl ActionRunner {
@@ -101,20 +107,52 @@ impl ActionRunner {
             out_spec,
             volume_held: Arc::new(AtomicBool::new(false)),
             volume_thread: None,
+            before_unmute: None,
         }
+    }
+
+    /// Installs the hook invoked before an unmute transition; it runs on the
+    /// calling thread and should play the confirmation sound synchronously.
+    pub fn set_before_unmute(&mut self, hook: Box<dyn FnMut() + Send>) {
+        self.before_unmute = Some(hook);
     }
 
     /// Applies a hotkey edge (`pressed == true` for the press edge). Returns a
     /// report to print, or `None` when the edge is not applicable.
     pub fn edge(&mut self, pressed: bool) -> Option<Result<ActionReport, String>> {
-        let describe = |res: Result<audio::Endpoint, String>| {
+        let mic = self.mic_spec.clone();
+        let out = self.out_spec.clone();
+        // Anti-leak ordering: if this edge will unmute the mic, play the
+        // confirmation sound first and unmute only after it has finished.
+        let current_muted = match self.action {
+            Action::MicToggle
+            | Action::MicUnmute
+            | Action::MicPushToTalk
+            | Action::MicPushToMute => audio::state_any(Flow::Input, &mic)
+                .ok()
+                .and_then(|ep| ep.muted),
+            _ => None,
+        };
+        let will_unmute = match self.action {
+            Action::MicToggle | Action::MicUnmute => pressed && current_muted == Some(true),
+            Action::MicPushToTalk => pressed && current_muted == Some(true),
+            Action::MicPushToMute => !pressed && current_muted == Some(true),
+            _ => false,
+        };
+        let mut pre_sound = false;
+        if will_unmute {
+            if let Some(hook) = self.before_unmute.as_mut() {
+                hook();
+                pre_sound = true;
+            }
+        }
+        let describe = move |res: Result<audio::Endpoint, String>| {
             res.map(|ep| ActionReport {
                 line: ep.describe(),
                 mic_muted: ep.muted,
+                pre_sound,
             })
         };
-        let mic = self.mic_spec.clone();
-        let out = self.out_spec.clone();
         match self.action {
             Action::MicToggle if pressed => {
                 Some(describe(audio::toggle_mute_any(Flow::Input, &mic)))
@@ -175,6 +213,7 @@ impl ActionRunner {
             Ok(ActionReport {
                 line: "volume: repeating while held".to_string(),
                 mic_muted: None,
+                pre_sound: false,
             })
         } else {
             self.volume_held.store(false, Ordering::SeqCst);
@@ -184,6 +223,7 @@ impl ActionRunner {
             audio::state_any(Flow::Output, &self.out_spec).map(|ep| ActionReport {
                 line: format!("volume stopped at {}", ep.describe()),
                 mic_muted: None,
+                pre_sound: false,
             })
         }
     }

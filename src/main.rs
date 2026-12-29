@@ -12,6 +12,7 @@ mod log;
 mod overlay;
 mod settings;
 mod sound;
+mod toast;
 mod tray;
 mod update;
 
@@ -159,6 +160,8 @@ struct OverlayCliOptions {
     visibility: OverlayVisibility,
     /// Preview the output-volume HUD at this percentage.
     hud: Option<u8>,
+    /// Preview the transient state toast (Some(true) = muted badge).
+    toast: Option<bool>,
 }
 
 impl OverlayCliOptions {
@@ -271,6 +274,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     let mut overlay_muted = false;
     let mut overlay_visibility: Option<OverlayVisibility> = None;
     let mut overlay_hud: Option<u8> = None;
+    let mut overlay_toast: Option<bool> = None;
     let mut overlay_flag = false;
     let mut overlay_listen_pos: Option<(i32, i32)> = None;
     let mut overlay_listen_size: Option<u32> = None;
@@ -416,6 +420,15 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                 let value = argv.get(i).ok_or("--hud requires a value 0-100")?;
                 overlay_hud = Some((parse_volume_percent(value, "--hud")? * 100.0).round() as u8);
             }
+            "--toast" => {
+                i += 1;
+                let value = argv.get(i).ok_or("--toast requires live|muted")?;
+                overlay_toast = match value.as_str() {
+                    "live" => Some(false),
+                    "muted" => Some(true),
+                    _ => return Err(format!("--toast: unknown state `{value}` (use live|muted)")),
+                };
+            }
             "--check" => {}
             "--install" => update_install = true,
             "--force" => update_force = true,
@@ -537,6 +550,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                     muted: false,
                     visibility: OverlayVisibility::Always,
                     hud: None,
+                    toast: None,
                 })
             } else {
                 None
@@ -565,6 +579,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                 muted: overlay_muted,
                 visibility: overlay_visibility.unwrap_or(OverlayVisibility::Always),
                 hud: overlay_hud,
+                toast: overlay_toast,
             },
             max_seconds,
         },
@@ -780,6 +795,22 @@ struct ListenOptions<'a> {
 }
 
 fn run_overlay(options: OverlayCliOptions, max_seconds: Option<u64>) -> Result<(), String> {
+    if let Some(muted) = options.toast {
+        // Standalone preview of the transient state toast.
+        let toast = crate::toast::StateToast::start()?;
+        toast.show(muted);
+        let visible = Duration::from_millis(crate::toast::TOTAL_MS as u64);
+        std::thread::sleep(visible.max(Duration::from_millis(50)));
+        if let Some(seconds) = max_seconds {
+            let extra = Duration::from_secs(seconds);
+            if extra > visible {
+                std::thread::sleep(extra - visible);
+            }
+        }
+        drop(toast);
+        println!("toast: {} shown", if muted { "muted" } else { "live" });
+        return Ok(());
+    }
     let overlay = OverlayHandle::spawn(OverlayOptions {
         position: options.position,
         size: options.size,

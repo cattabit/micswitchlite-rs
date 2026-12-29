@@ -151,6 +151,23 @@ impl Default for LoggingConfig {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 #[serde(default)]
+pub struct StateToastConfig {
+    /// Show a large fading microphone badge in the lower quarter of the
+    /// screen whenever the mic state changes (off by default).
+    pub enabled: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct IconsConfig {
+    /// Optional path to a custom .ico for the live state (empty = built-in).
+    pub live: String,
+    /// Optional path to a custom .ico for the muted state (empty = built-in).
+    pub muted: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default)]
 pub struct ExtraHotkeysConfig {
     pub toggle: HotkeyCfg,
     pub mute: HotkeyCfg,
@@ -175,11 +192,14 @@ pub struct Config {
     pub output_control: OutputControlConfig,
     pub notifications: NotificationsConfig,
     pub overlay: OverlayConfig,
+    pub state_toast: StateToastConfig,
+    pub icons: IconsConfig,
     pub logging: LoggingConfig,
     /// UI language code (`en`, `ru`, …); empty or "auto" = system language.
     pub language: String,
     pub start_minimized: bool,
     pub minimize_on_close: bool,
+    pub hide_when_minimized: bool,
     pub run_at_login: bool,
 }
 
@@ -201,10 +221,13 @@ impl Default for Config {
             output_control: OutputControlConfig::default(),
             notifications: NotificationsConfig::default(),
             overlay: OverlayConfig::default(),
+            state_toast: StateToastConfig::default(),
+            icons: IconsConfig::default(),
             logging: LoggingConfig::default(),
             language: String::new(),
             start_minimized: false,
             minimize_on_close: true,
+            hide_when_minimized: false,
             run_at_login: false,
         }
     }

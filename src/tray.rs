@@ -15,9 +15,9 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    GetSystemMetrics, HICON, ICONINFO, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MF_SEPARATOR,
-    MF_STRING, PostMessageW, SM_CXICON, SM_CYICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
-    TrackPopupMenu, WM_NULL,
+    GetSystemMetrics, HICON, ICONINFO, IMAGE_ICON, LR_DEFAULTCOLOR, LR_LOADFROMFILE, LoadImageW,
+    MF_SEPARATOR, MF_STRING, PostMessageW, SM_CXICON, SM_CYICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
 };
 use windows::core::PCWSTR;
 
@@ -91,6 +91,27 @@ pub fn load_app_icon(instance: HINSTANCE) -> Option<HICON> {
         LoadImageW(Some(instance), name, IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR)
             .ok()
             .map(|handle| HICON(handle.0))
+    }
+}
+
+/// Loads an `.ico` file from disk at the given size (custom icon config).
+pub fn load_icon_file(path: &str, size: u32) -> Option<HICON> {
+    let path = path.trim();
+    if path.is_empty() {
+        return None;
+    }
+    let w: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        LoadImageW(
+            None,
+            PCWSTR(w.as_ptr()),
+            IMAGE_ICON,
+            size as i32,
+            size as i32,
+            LR_LOADFROMFILE,
+        )
+        .ok()
+        .map(|handle| HICON(handle.0))
     }
 }
 

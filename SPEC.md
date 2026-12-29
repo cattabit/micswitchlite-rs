@@ -51,7 +51,7 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 - [x] Logging to file (opt-in `logging` config section, rotation, local timestamps)
 - [x] Size gate <= 3 MB, smoke metrics (start/RSS) — release exe ~1 MB, `list input` median ~33 ms, tray idle ~13.7 MiB WS / 2.4 MiB private
 - [x] Portable edition: `portable.txt` marker -> `config.json` next to the exe, `%APPDATA%` untouched, portable ZIP in release assets
-- [x] Integration tests: `scripts/integration-tests.ps1` — 53 end-to-end checks (audio CLI, hooks via listen/inject, overlay geometry/pixel, tray app incl. hotkeys/sync/menu/exit, settings title version check and live RU language switch, portable mode, local updater feed, single instance); skips sections whose prerequisites are missing
+- [x] Integration tests: `scripts/integration-tests.ps1` — 65 end-to-end checks (audio CLI, hooks via listen/inject, overlay geometry/pixel, tray app incl. hotkeys/sync/menu/exit, settings title version check and live RU language switch, portable mode, local updater feed, single instance); skips sections whose prerequisites are missing
 - [x] Edge cases: sleep/resume re-applies runtime (hooks rebuilt, overlay raised, state re-read); saved overlay position ignored if its monitor is gone; notification output falls back to the default device when unplugged; console detached in app mode (no stray console window)
 
 ## UI/UX feedback round (done in 0.3.0)
@@ -64,19 +64,21 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 
 ## Next up
 
-- [ ] **Esc minimizes the settings window**: pressing Esc inside the settings window minimizes (hides) it, like the Close button with "minimize on close" — handy after a keyboard-only navigation pass; must not cancel hotkey capture (capture already owns Esc while active).
-- [ ] **"Hide when minimized" option**: when the settings window is minimized, remove its taskbar button (hide the window, drop it from the taskbar/Alt-Tab); bring it back only through the tray icon (tray Show / double-click). A config flag plus a checkbox in the "Application" group.
-- [ ] **Tooltips for every setting**: add a hover tooltip (native `TOOLTIPS_CLASS` control, `TTF_SUBCLASS`) explaining what each setting does, localized in all 18 UI languages — checkboxes, radios, combos, sliders and sound-format fields.
-- [ ] **Keyboard-only navigation, tested**: verify every control can be reached sequentially with Tab in a sensible order (group boxes excluded, radios as a single tab stop with arrow keys), that Space toggles checkboxes/radios, arrows move sliders/combos, and add an integration check that walks the focus through all tab stops.
-- [ ] **Transient on-screen state toast (Lenovo-style OSD)** — question/feature: on every actual microphone state change, pop up a large microphone badge centered horizontally in the lower quarter of the screen: mic turned ON → "live" microphone image fades in and dissolves smoothly; mic turned OFF → crossed-out (muted) microphone image at the same spot fades in and dissolves. Independent of the small corner overlay toggle (its own visibility/persistence, survives `overlay.enabled=false`), using the SDF rasterizer like the existing overlay/HUD (no image files). **Opt-in**: off by default, enabled by a separate checkbox in the settings window (e.g. "Show state indicator on screen"), persisted as its own config section (e.g. `state_toast { enabled: false }`).
-- [ ] **Live mic state on the window/taskbar icon**: the settings window title-bar and taskbar icon must mirror the tray icon — show the crossed-out (muted) microphone while the mic is muted and the normal icon while live (switch via `WM_SETICON` using the rasterized `make_icon` HICONs, not a static resource icon).
-- [ ] **Tray icon legibility**: make the tray icon slightly larger and draw the red "muted" slash a bit thicker so the state reads clearly at 16 px.
-- [ ] **Notification ordering when sounds are enabled** (anti-leak to the other party): off→on (unmute) plays the confirmation sound first and only switches the mic on after playback finishes; on→off (mute) mutes the mic immediately and plays the confirmation sound afterwards. Applies only while notification sounds are enabled.
-- [ ] **Tooltip for the sound spec format** in the settings window (`When muted:` / `When un-muted:` fields): explain `beep:440:90` — `beep:<frequency Hz>:<duration ms>` (e.g. tone 440 Hz = A4, duration 90 ms), plus the WAV/`@file` form.
-- [ ] Localize the updater dialogs (still English)
-- [ ] Custom icon files as an alternative to the rasterized glyph
-- [x] Clean-VM integration test pass (Windows 10 1903 VM, VB-Cable loopback, 0.3.0 MSVC asset without VC++ Redistributable): 53 passed / 0 failed / 0 skipped
-- [ ] SignPath signing
+- [ ] SignPath signing (free OSS code signing; application after public release)
+
+## Done in 0.4.0 (backlog round)
+
+- [x] Esc in the settings window hides/minimizes it (like Close with minimize-on-close; hotkey capture keeps its own Esc)
+- [x] "Hide when minimized": checkbox + `hide_when_minimized`; minimizing hides the window and its taskbar button, tray icon restores it
+- [x] Hover tooltips for every setting (native `tooltips_class32` + `TTF_SUBCLASS`), localized in all 18 languages, including the sound-spec format hint
+- [x] Keyboard-only navigation through `IsDialogMessageW`: Tab order = creation order (52 stops), radios are one stop with arrow keys, Space toggles; integration test walks every tab stop
+- [x] Transient on-screen state toast (Lenovo-style OSD): large live / crossed-out mic badge fades in at the centre of the lower quarter and dissolves; opt-in checkbox + `state_toast.enabled` (default off); CLI preview `overlay --toast live|muted`
+- [x] Live mic state on the window title-bar/taskbar icon (`WM_SETICON`, matches tray icon)
+- [x] Tray icon legibility: bigger glyph and thicker red slash
+- [x] Notification anti-leak ordering: with sounds enabled, unmute plays the confirmation sound first and unmutes after playback; mute mutes first and plays afterwards
+- [x] Tooltip explaining the sound spec format `beep:440:90` (tone Hz : duration ms; WAV path; empty = default)
+- [x] Localized updater dialogs
+- [x] Custom icon files (`icons.live` / `icons.muted` `.ico` paths)
 
 ## Work plan (phases)
 

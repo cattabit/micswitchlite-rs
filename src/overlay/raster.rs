@@ -122,12 +122,12 @@ pub fn render(size: u32, muted: bool, blink_on: bool, show_grip: bool) -> Vec<u8
             );
 
             // Microphone glyph: capsule body, lower-half arc stand, stem, base.
-            let body = sd_rounded_box(px, py, cx, cy - 0.10 * s, 0.105 * s, 0.19 * s, 0.105 * s);
+            let body = sd_rounded_box(px, py, cx, cy - 0.11 * s, 0.118 * s, 0.215 * s, 0.118 * s);
 
             let arc_cx = cx;
-            let arc_cy = cy - 0.02 * s;
-            let arc_r = 0.21 * s;
-            let stroke_half = 0.032 * s;
+            let arc_cy = cy - 0.025 * s;
+            let arc_r = 0.24 * s;
+            let stroke_half = 0.038 * s;
             let adx = px - arc_cx;
             let ady = py - arc_cy;
             let adist = (adx * adx + ady * ady).sqrt();
@@ -138,14 +138,14 @@ pub fn render(size: u32, muted: bool, blink_on: bool, show_grip: bool) -> Vec<u8
                 let e2 = ((adx - arc_r).powi(2) + ady * ady).sqrt();
                 e1.min(e2) - stroke_half
             };
-            let stem = sd_segment(px, py, cx, cy + 0.19 * s, cx, cy + 0.25 * s) - stroke_half;
+            let stem = sd_segment(px, py, cx, cy + 0.215 * s, cx, cy + 0.285 * s) - stroke_half;
             let base = sd_segment(
                 px,
                 py,
-                cx - 0.13 * s,
-                cy + 0.25 * s,
-                cx + 0.13 * s,
-                cy + 0.25 * s,
+                cx - 0.155 * s,
+                cy + 0.285 * s,
+                cx + 0.155 * s,
+                cy + 0.285 * s,
             ) - stroke_half;
             let glyph = body.min(arc).min(stem).min(base);
             blend(GLYPH, coverage(glyph) * GLYPH_ALPHA);
@@ -155,11 +155,11 @@ pub fn render(size: u32, muted: bool, blink_on: bool, show_grip: bool) -> Vec<u8
                 let slash = sd_segment(
                     px,
                     py,
-                    cx - 0.27 * s,
-                    cy - 0.27 * s,
-                    cx + 0.27 * s,
-                    cy + 0.27 * s,
-                ) - 0.035 * s;
+                    cx - 0.30 * s,
+                    cy - 0.30 * s,
+                    cx + 0.30 * s,
+                    cy + 0.30 * s,
+                ) - 0.060 * s;
                 blend(SLASH, coverage(slash) * SLASH_ALPHA);
             }
 

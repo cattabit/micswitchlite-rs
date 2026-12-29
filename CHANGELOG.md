@@ -3,6 +3,50 @@
 All notable changes to MicSwitchLite are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] — 2026-12-29
+
+### Added
+
+- **Keyboard-only navigation**: `IsDialogMessageW` in the message loop enables
+  Tab / Shift+Tab (52 tab stops in creation order, group boxes excluded,
+  radio group = one stop with arrow keys), Space toggles, Esc and Enter.
+  Pressing **Esc** in the settings window hides it like the Close button
+  (a just-finished hotkey capture keeps its own Esc).
+- **Tooltips for every setting** (`tooltips_class32` with `TTF_SUBCLASS`),
+  localized in all 18 UI languages — including the sound-format tooltip
+  (`beep:<frequency Hz>:<duration ms>`, e.g. `beep:440:90` = 440 Hz / 90 ms =
+  A4; WAV path or `@file`; empty = default).
+- **"Hide when minimized"** (`hide_when_minimized` config + checkbox): when
+  minimized the window and its taskbar button disappear; brought back from the
+  tray icon (Show / double-click).
+- **Transient on-screen state toast (Lenovo-style OSD)**, opt-in via the
+  "Show state indicator (OSD)" checkbox / `state_toast.enabled` (default off):
+  on every real microphone state change a large microphone badge (live or
+  crossed-out) fades in at the centre of the lower quarter of the screen and
+  dissolves; click-through layered window on its own thread, drawn by the SDF
+  rasterizer. CLI preview: `overlay --toast live|muted --max-seconds N`.
+- **Anti-leak notification ordering**: with notification sounds enabled,
+  unmuting plays the confirmation sound first and switches the mic on only
+  after playback has finished; muting switches the mic off first and plays the
+  sound afterwards (hotkeys and the tray menu toggle). External state changes
+  (other apps / CLI) keep the normal sound-after behavior.
+- **Live microphone state on the window/taskbar icon**: the settings window
+  title-bar and taskbar icons now mirror the tray icon (crossed-out mic while
+  muted, normal while live) via `WM_SETICON`.
+- **Localized updater dialogs** (all 18 languages) and the "cannot open the
+  settings window" notice.
+- **Custom icon files** (`icons.live` / `icons.muted` in the config): optional
+  `.ico` paths replacing the built-in rasterized glyphs (fallback to built-in
+  when missing or unreadable).
+
+### Changed
+
+- **Tray icon legibility**: larger microphone glyph (about 15% bigger) and a
+  noticeably thicker red "muted" slash (also in the overlay/HUD icon).
+- Settings window slightly taller (1040×730) for the new checkboxes.
+
+[0.4.0]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.0
+
 ## [0.3.0] — 2026-12-29
 
 ### Added
