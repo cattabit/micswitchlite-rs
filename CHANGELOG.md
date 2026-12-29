@@ -11,6 +11,8 @@ All notable changes to MicSwitchLite are documented here. The project follows
   keep their `overlay.size`; slider range 24–300 px with 10 px steps is
   unchanged.
 
+Published: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.2
+
 [0.4.2]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.2
 
 ## [0.4.1] — 2026-12-29
