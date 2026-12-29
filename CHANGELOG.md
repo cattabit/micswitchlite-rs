@@ -45,6 +45,8 @@ All notable changes to MicSwitchLite are documented here. The project follows
   noticeably thicker red "muted" slash (also in the overlay/HUD icon).
 - Settings window slightly taller (1040×730) for the new checkboxes.
 
+Published: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.0
+
 [0.4.0]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.0
 
 ## [0.3.0] — 2026-12-29
