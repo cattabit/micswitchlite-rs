@@ -48,7 +48,7 @@ jobs:
           }
           $hash = (Get-Content dist/micswitchlite.exe.sha256 -Raw).Trim()
           $armHash = (Get-Content dist/micswitchlite-arm64.exe.sha256 -Raw).Trim()
-          $notes = "Automated release $tag (version $version). Windows x64: micswitchlite.exe (SHA-256 $hash). Windows ARM64: micswitchlite-arm64.exe (SHA-256 $armHash). Standard build keeps its settings in %APPDATA%\\MicSwitchLite; the portable zips (MicSwitchLite-$version-portable.zip, MicSwitchLite-$version-arm64-portable.zip; stable copies MicSwitchLite-portable.zip / MicSwitchLite-arm64-portable.zip) store config.json next to the exe."
+          $notes = "Free code signing provided by SignPath.io, certificate by SignPath Foundation. Automated release $tag (version $version). Windows x64: micswitchlite.exe (SHA-256 $hash). Windows ARM64: micswitchlite-arm64.exe (SHA-256 $armHash). Standard build keeps its settings in %APPDATA%\\MicSwitchLite; the portable zips (MicSwitchLite-$version-portable.zip, MicSwitchLite-$version-arm64-portable.zip; stable copies MicSwitchLite-portable.zip / MicSwitchLite-arm64-portable.zip) store config.json next to the exe."
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "notes=$notes" >> $env:GITHUB_OUTPUT
           Write-Output "tag=$tag"

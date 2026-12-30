@@ -105,6 +105,11 @@ The settings window can be reopened by double-clicking the tray icon or via
 | Windows x64 | [`micswitchlite.exe`](https://github.com/cattabit/micswitchlite-rs/releases/latest/download/micswitchlite.exe) | [`MicSwitchLite-portable.zip`](https://github.com/cattabit/micswitchlite-rs/releases/latest/download/MicSwitchLite-portable.zip) |
 | Windows ARM64 | [`micswitchlite-arm64.exe`](https://github.com/cattabit/micswitchlite-rs/releases/latest/download/micswitchlite-arm64.exe) | [`MicSwitchLite-arm64-portable.zip`](https://github.com/cattabit/micswitchlite-rs/releases/latest/download/MicSwitchLite-arm64-portable.zip) |
 
+> **Code signing:** Windows releases are code signed through the SignPath
+> Foundation program — free code signing provided by
+> [SignPath.io](https://signpath.io), certificate by
+> [SignPath Foundation](https://signpath.org).
+
 Each direct download has a `.sha256` sibling (for example
 [`micswitchlite.exe.sha256`](https://github.com/cattabit/micswitchlite-rs/releases/latest/download/micswitchlite.exe.sha256));
 version-pinned assets (`MicSwitchLite-<ver>-portable.zip`,

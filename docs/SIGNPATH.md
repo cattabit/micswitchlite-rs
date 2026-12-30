@@ -85,3 +85,23 @@ files and the portable ZIPs, and upload those assets in the release step.
   (an EV certificate would skip that, at ~$200–500 per year).
 - Until then: verify downloads against the `.sha256` assets published in
   every release.
+## Foundation application form — prepared answers
+
+| Field | Value |
+|---|---|
+| Project Name | `MicSwitchLite` |
+| Repository URL | `https://github.com/cattabit/micswitchlite-rs` |
+| Homepage URL | `https://github.com/cattabit/micswitchlite-rs` |
+| Download URL | `https://github.com/cattabit/micswitchlite-rs/releases/latest` (README + release notes now state "Free code signing provided by SignPath.io, certificate by SignPath Foundation.") |
+| Privacy Policy URL | leave empty — the app collects and transmits no user data |
+| Wikipedia URL | leave empty |
+| Tagline | `A lightweight Windows utility to mute and unmute the microphone with global hotkeys and an on-screen overlay.` |
+| Category | closest audio/system-utility option offered (e.g. Audio, System Utilities, Desktop Application) |
+| Description | MicSwitchLite is a lightweight Windows tray utility that mutes or unmutes the microphone with global hotkeys and shows the current state in a tray icon, an always-on-top overlay, and an optional on-screen toast. It also offers output-device control, notification sounds, and a portable mode. Written in Rust against the Win32 API, it ships as a single self-contained executable for x64 and ARM64 with no runtime dependencies, and stores configuration locally. It is an independent reimplementation of the archived MicSwitch project. |
+| Reputation | Early-stage project (public since December 2026) with 11 tagged releases, CI-built binaries and SHA-256 checksums, 102 unit tests and a 71-check desktop integration suite run in GitHub Actions, plus full user documentation. It is a clean-room reimplementation of the archived MicSwitch (github.com/iXab3r/MicSwitch, ~370 stars, archived 2023). No third-party media coverage yet. |
+| Maintainer Type | Individual |
+| Build System | GitHub Actions |
+| First Name / Last Name | maintainer's real name (Latin script) |
+| Email | `kshutov@gmail.com` |
+| Company Name | leave empty (individual project) |
+| Primary Discovery Channel | web/search-engine result; exact source: web search for free Windows code signing for open-source projects (signpath.org pages and OSS project READMEs) |
