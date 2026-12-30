@@ -820,7 +820,12 @@ impl Runtime {
                 handle.set_locked(overlay_cfg.locked);
                 handle.set_visibility(visibility);
                 handle.set_muted(muted);
-                handle.set_audio_targets(cfg.microphone.clone(), cfg.output_control.device.clone());
+                handle.set_audio_targets(
+                    cfg.microphone.clone(),
+                    cfg.output_control.device.clone(),
+                    cfg.mic_volume_enabled,
+                    cfg.output_control.enabled,
+                );
                 handle.raise();
                 if let Some((x, y)) = position {
                     handle.set_position(x, y);
@@ -835,6 +840,8 @@ impl Runtime {
                     visibility,
                     mic_spec: cfg.microphone.clone(),
                     out_spec: cfg.output_control.device.clone(),
+                    mic_volume_enabled: cfg.mic_volume_enabled,
+                    output_volume_enabled: cfg.output_control.enabled,
                 }) {
                     Ok(handle) => self.overlay = Some(handle),
                     Err(e) => {

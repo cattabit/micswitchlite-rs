@@ -64,7 +64,7 @@ mode to *Push-to-talk* (push-to-mute and per-action hotkeys are on the right):
 | | |
 |---|---|
 | ![Title-bar/taskbar icon follows the mic state](docs/media/window-icon.gif) Title-bar & taskbar icon follow the mic state | ![Corner overlay](docs/media/overlay-toggle.gif) Corner overlay: blinking green dot while live → red slash while muted |
-| ![State toast](docs/media/state-toast.gif) Opt-in state toast (Lenovo-style OSD, 80 px): muted → live, fade in / fade out | ![Volume HUD](docs/media/volume-hud.gif) Volume HUD on the overlay: speaker = system volume (wheel over the right half), microphone = mic volume (wheel over the left half) |
+| ![State toast](docs/media/state-toast.gif) Opt-in state toast (Lenovo-style OSD, 80 px): muted → live, fade in / fade out | ![Volume HUD](docs/media/volume-hud.gif) Volume HUD on the overlay: speaker = system volume (wheel over the right half, requires **Enable output control**), microphone = mic volume (wheel over the left half, requires **Control microphone volume**) |
 
 ## Features
 
@@ -75,7 +75,7 @@ mode to *Push-to-talk* (push-to-mute and per-action hotkeys are on the right):
 | **Global hotkeys** | Low-level keyboard and mouse hooks (`WH_KEYBOARD_LL` + `WH_MOUSE_LL`): combinations like `Ctrl+Alt+M`, function keys, media keys, mouse buttons incl. XButton1/2; Click (toggle) and Hold (push-to-talk / push-to-mute / volume repeat) modes; key suppression; `ignore_modifiers`. |
 | **Hotkey capture** | Click a hotkey button in the settings window and press the combination — no typing needed (Esc cancels). |
 | **Notification sounds** | Synthesized tones (`beep:<hz>:<ms>`) or your own PCM / IEEE-float `.wav` files, played through WASAPI shared mode on the default or a selected output device, with per-playback volume. |
-| **Overlay** | Always-on-top layered window with per-pixel alpha, rasterized in code (no image assets): microphone glyph, red slash when muted, blinking green dot while live. When the watched output volume or mute changes, a 2-second HUD (7-segment percentage digits, level bar, red slash on mute, speaker/microphone pictogram showing which volume is changing) replaces the microphone icon. **Mouse wheel over the icon**: right half adjusts system output volume, left half adjusts microphone volume (5% per notch), shown on the same HUD; works while locked (click-through) through a low-level mouse hook. Drag to move, resize from the bottom-right corner (24–300 px, default 80 px), double-click to lock click-through, opacity, visibility modes. |
+| **Overlay** | Always-on-top layered window with per-pixel alpha, rasterized in code (no image assets): microphone glyph, red slash when muted, blinking green dot while live. When the watched output volume or mute changes, a 2-second HUD (7-segment percentage digits, level bar, red slash on mute, speaker/microphone pictogram showing which volume is changing) replaces the microphone icon. **Mouse wheel over the icon**: right half adjusts system output volume, left half adjusts microphone volume (5% per notch), shown on the same HUD; the halves respect the settings options — the microphone half works only when *Control microphone volume* is enabled, the output half only when *Enable output control* is enabled (a disabled half ignores the wheel and lets the scroll pass through); works while locked (click-through) through a low-level mouse hook. Drag to move, resize from the bottom-right corner (24–300 px, default 80 px), double-click to lock click-through, opacity, visibility modes. |
 | **Tray application** | Tray icon with state tooltip and menu (Show main window / Mute-Unmute / Check for updates / Exit), raw-Win32 settings window with auto-apply, minimize-on-close, start-minimized. |
 | **Config** | JSON file with validation and atomic saves — in `%APPDATA%\MicSwitchLite\config.json` or next to the exe in [portable mode](#portable-mode). Changes made elsewhere (Windows sound settings, other tools, device hot-plug) are delivered instantly through Core Audio COM callbacks (`IMMNotificationClient` + `IAudioEndpointVolumeCallback`, 2 s poll as a safety net) and synced everywhere. |
 | **File logging** | Opt-in JSON (`logging.enabled`): local-timestamped log next to the config (`micswitchlite.log`, rotated to `.log.old`) with hotkey, audio-event, tray and error records. |
@@ -175,7 +175,8 @@ micswitchlite listen --hotkey <gesture> [--hotkey <gesture>...]
                      [--overlay-opacity 0-100] [--overlay-locked]
 micswitchlite overlay [--pos X,Y] [--size PX] [--opacity 0-100] [--locked]
                       [--muted] [--visibility always|never|when-muted|when-unmuted]
-                      [--hud <0-100>] [--hud-kind out|mic] [--max-seconds N]
+                      [--hud <0-100>] [--hud-kind out|mic]
+                      [--no-wheel-mic] [--no-wheel-output] [--max-seconds N]
 micswitchlite play <sound> [--device <id|name>] [--volume <0-100>]
 micswitchlite inject --key <gesture> [--hold-ms <ms>]
 micswitchlite capture [--max-seconds <N>]
@@ -193,7 +194,7 @@ micswitchlite --version | --help
 | `state` / `mute` / `unmute` / `toggle` / `volume` | Flow defaults to `input`. `--device` matches an exact endpoint id, a case-insensitive substring of the friendly name, or `all` (= every active endpoint). |
 | `play` | Play `beep:<freq_hz>[:<ms>]` or a `.wav` file; `--device`, `--volume`. |
 | `listen` | Installs global hooks and runs `--action` when a hotkey fires (hotkey testing / headless use). `--once` stops after the first press; `--max-seconds N` auto-exits. |
-| `overlay` | Shows the overlay standalone; `--hud <0-100>` previews the volume HUD (`--hud-kind out|mic` picks the speaker or microphone pictogram); `--max-seconds N` closes it. |
+| `overlay` | Shows the overlay standalone; `--hud <0-100>` previews the volume HUD (`--hud-kind out|mic` picks the speaker or microphone pictogram); `--no-wheel-mic` / `--no-wheel-output` disable a wheel half; `--max-seconds N` closes it. |
 | `inject` | Sends synthetic input (`SendInput`) — used to test hotkeys end-to-end. |
 | `capture` | Waits for the next gesture and prints it (Esc cancels). |
 | `icon` | Writes the multi-size `.ico` asset from the internal rasterizer. |
@@ -349,7 +350,7 @@ cargo clippy --all-targets -- -D warnings
   state-toast fade curve and position, SHA-256 vectors, version comparison,
   URL parsing, icon container layout, updater helpers.
 - **Integration tests** — `scripts/integration-tests.ps1` drives the release
-  binary end to end on a real desktop (71 checks):
+  binary end to end on a real desktop (78 checks):
   - audio CLI roundtrips (mute/unmute/toggle/volume/play, state restored),
   - global hotkeys via `listen` + `inject` (click, push-to-mute hold,
     XButton, Pause),
@@ -363,7 +364,7 @@ cargo clippy --all-targets -- -D warnings
     control ownership, Tab walking all 52 tab stops in order, Esc hiding and
     tray restore, Hide-when-minimized, opt-in state toast appearing/fading,
     window icon switching with mic state, pre-unmute anti-leak ordering log,
-    state toast CLI preview (--toast), overlay mouse-wheel volume control on both halves incl. locked/click-through overlay,
+    state toast CLI preview (--toast), overlay mouse-wheel volume control on both halves incl. locked/click-through overlay and gating by the two volume-control options,
   - portable mode: title suffix, config created next to the exe, `%APPDATA%`
     untouched,
   - updater against a local HTTP feed (`--check`, `--install` with checksum,
@@ -399,12 +400,12 @@ Measured on the development machine (Windows 11, GNU toolchain), release build:
 
 | Metric | Value | Target |
 |---|---|---|
-| Executable size | x64: 1,222,656 bytes (~1194 KiB) GNU build, 1,222,144 bytes (~1194 KiB) CI MSVC build (0.4.5); ARM64: 1,169,920 bytes (~1143 KiB) MSVC build | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) |
-| Portable ZIP | x64 431,329 bytes, ARM64 407,651 bytes (CI 0.4.5) | — | — | — | — |
+| Executable size | x64: 1,222,656 bytes (~1194 KiB) GNU build, 1,222,144 bytes (~1194 KiB) CI MSVC build (0.4.5); ARM64: 1,169,920 bytes (~1143 KiB) MSVC build | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) |
+| Portable ZIP | x64 431,329 bytes, ARM64 407,651 bytes (CI 0.4.5) | — | — | — | — | — |
 | `list input` start time | median 32.5 ms (first run after build ~120 ms incl. AV scan) | < 60 ms warm |
 | Tray app idle memory | 14.1 MiB working set / 2.5 MiB private | < 15 MiB |
-| Unit tests | 99 | — |
-| Integration checks | 71 | — |
+| Unit tests | 103 | — |
+| Integration checks | 78 | — |
 
 Size history by stage: 301 KB (MVP CLI) → 371 KB (+ hotkeys) → 409→425 KB
 (+ sounds, overlay) → 576 KB (+ tray app, settings, config, serde) →
@@ -442,13 +443,27 @@ Done in 0.4.5:
   changing; implemented with a low-level mouse hook so it also works while
   the overlay is locked (click-through).
 
+Done in 0.4.6:
+
+- The overlay mouse wheel now respects the settings options: the microphone
+  half only works when *Control microphone volume* is enabled and the output
+  half only when *Enable output control* is enabled; a disabled half ignores
+  the wheel and does not swallow it. The *Control microphone volume* checkbox
+  is now persisted (`mic_volume_enabled`, off by default) and enables or
+  disables the microphone volume slider.
+
 Next:
 
-- Code signing via SignPath Foundation
+- Backlog: optional system media pause/resume — an option to pause system
+  media playback ("pause") when the microphone is turned on (unmuted), and a
+  separate option to resume previously paused playback ("play") when the
+  microphone is turned off (muted); only media paused by MicSwitchLite would
+  be resumed.
+- Code signing via SignPath Foundation (application submitted, awaiting review)
 
 Verified on a clean Windows 10 1903 VM (VB-Cable loopback, no VC++
 Redistributable installed): `scripts/integration-tests.ps1` → **53 passed,
-0 failed, 0 skipped** with the 0.3.0 MSVC release asset (0.4.0 re-run 65/65; 0.4.5 local 71/71).
+0 failed, 0 skipped** with the 0.3.0 MSVC release asset (0.4.0 re-run 65/65; 0.4.6 local 78/78).
 
 ## License
 

@@ -32,6 +32,7 @@ executable, so the same binary can be used in both modes.
 {
   "version": 1,
   "microphone": "",
+  "mic_volume_enabled": false,
   "initial_state": "any",
   "mute_mode": "toggle",
   "hotkey": {
@@ -101,6 +102,7 @@ executable, so the same binary can be used in both modes.
 |---|---|---|---|
 | `version` | integer | `1` | Schema version. `0` is treated as `1` on load. |
 | `microphone` | string | `""` | Input target: `""` = system default microphone, `"all"` = every active input endpoint, otherwise an endpoint **id** or a case-insensitive substring of the friendly name. |
+| `mic_volume_enabled` | bool | `false` | *Control microphone volume*: enables the microphone volume slider in the settings window and the left (microphone) half of the overlay mouse-wheel control. |
 | `initial_state` | string | `"any"` | Microphone state applied at startup in toggle mode: `any` (leave as is), `muted`, `unmuted`. In the hold modes the startup state is fixed (muted for push-to-talk, unmuted for push-to-mute). |
 | `mute_mode` | string | `"toggle"` | `toggle`, `push-to-talk` or `push-to-mute` — what the main hotkey does. |
 | `hotkey` | object | see below | Main hotkey slot (action depends on `mute_mode`). |
@@ -182,6 +184,11 @@ Sound spec: `beep:<freq_hz>[:<duration_ms>]` (synthesized tone) or a path to a
 | `opacity` | integer 0–100 | `100` | Constant opacity applied on top of per-pixel alpha. |
 | `locked` | bool | `false` | Click-through mode (double-click toggles it at runtime). |
 | `visibility` | string | `"always"` | `always`, `never`, `when-muted`, `when-unmuted`. |
+
+Mouse wheel over the overlay icon: the left half changes the microphone volume
+(5% per notch) only when `mic_volume_enabled` is `true`, and the right half
+changes the output volume only when `output_control.enabled` is `true`
+(disabled halves ignore the wheel and let the scroll pass through).
 
 ### `logging`
 

@@ -28,7 +28,7 @@ assets.
 | `src/hotkey/hook.rs` | `WH_KEYBOARD_LL` / `WH_MOUSE_LL` hook thread with its own message loop; delivers `HotkeyEvent`s through a channel. |
 | `src/hotkey/capture.rs` | One-shot gesture capture for the settings window (temporary hooks, modifier tracking from the hook stream, Esc cancel, timeout). |
 | `src/overlay/raster.rs` | SDF rasterizer producing premultiplied BGRA pixels (mic glyph, red slash, blinking dot, resize grip) and the output-volume HUD (7-segment digits, level bar, mute slash). |
-| `src/overlay/window.rs` | Layered topmost overlay window thread: `UpdateLayeredWindow`, drag/resize/lock, visibility modes, blink timer, temporary 2 s HUD timer, message API (`set_muted`, `set_size`, `set_position`, `raise`, `show_hud`, ...). ; low-level mouse hook for mouse-wheel volume control (right half = output, left half = microphone, works while click-through) with speaker/microphone HUD pictograms. |
+| `src/overlay/window.rs` | Layered topmost overlay window thread: `UpdateLayeredWindow`, drag/resize/lock, visibility modes, blink timer, temporary 2 s HUD timer, message API (`set_muted`, `set_size`, `set_position`, `raise`, `show_hud`, ...). ; low-level mouse hook for mouse-wheel volume control (right half = output, gated by `output_control.enabled`; left half = microphone, gated by `mic_volume_enabled`; disabled halves pass the wheel through; works while click-through) with speaker/microphone HUD pictograms. |
 | `src/sound/synth.rs` | Tone generator (`beep:<hz>:<ms>`). |
 | `src/sound/wav.rs` | WAV decoder (PCM 8/16/24/32, float 32/64, EXTENSIBLE) + resampler/channel mapper. |
 | `src/sound/player.rs` | WASAPI shared-mode playback to a chosen/default render endpoint. |

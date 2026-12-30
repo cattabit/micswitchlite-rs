@@ -39,7 +39,7 @@ use crate::hotkey;
 use crate::i18n::{self, Key, Lang};
 use crate::sound::SoundSpec;
 
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{CREATESTRUCTW, HICON};
 
 pub const MSG_SETTINGS_STATE: u32 = 0x8000 + 30;
@@ -982,7 +982,8 @@ fn init_values(state: &SettingsState, config: &Config) {
     combo_select(hwnd, ID_LANG, lang_index);
 
     // Checkboxes.
-    set_check(hwnd, ID_MIC_VOL_ENABLE, false);
+    set_check(hwnd, ID_MIC_VOL_ENABLE, config.mic_volume_enabled);
+    set_mic_volume_control_enabled(hwnd, config.mic_volume_enabled);
     set_check(hwnd, ID_NOTIF_ENABLE, config.notifications.enabled);
     set_check(hwnd, ID_OVERLAY_ENABLE, config.overlay.enabled);
     set_check(hwnd, ID_OVERLAY_LOCKED, config.overlay.locked);
@@ -1145,6 +1146,7 @@ fn collect_config(state: &SettingsState) -> Config {
     } else {
         MuteMode::PushToMute
     };
+    cfg.mic_volume_enabled = get_check(hwnd, ID_MIC_VOL_ENABLE);
     cfg.hotkey.suppress = get_check(hwnd, ID_HK_SUPPRESS);
     cfg.hotkey.ignore_modifiers = get_check(hwnd, ID_HK_IGNORE);
     cfg.advanced_hotkeys_enabled = get_check(hwnd, ID_HK_ADVANCED);
@@ -1361,6 +1363,15 @@ fn play_sound_preview(state: &SettingsState, edit_id: i32) {
     }
 }
 
+/// Enables/disables the microphone volume slider along with the checkbox.
+fn set_mic_volume_control_enabled(hwnd: HWND, enabled: bool) {
+    unsafe {
+        if let Ok(slider) = GetDlgItem(Some(hwnd), ID_MIC_VOL) {
+            let _ = EnableWindow(slider, enabled);
+        }
+    }
+}
+
 fn refresh_slider_labels(state: &SettingsState, control_id: i32) {
     let hwnd = state.hwnd;
     match control_id {
@@ -1414,6 +1425,11 @@ fn handle_command(state: &mut SettingsState, id: i32, code: u32) {
             }
         }
         ID_MIC_VOL => {}
+        ID_MIC_VOL_ENABLE if code == BN_CLICKED => {
+            let enabled = get_check(hwnd, ID_MIC_VOL_ENABLE);
+            set_mic_volume_control_enabled(hwnd, enabled);
+            commit(state);
+        }
         ID_NOTIF_MUTE_PLAY => play_sound_preview(state, ID_NOTIF_MUTE_EDIT),
         ID_NOTIF_UNMUTE_PLAY => play_sound_preview(state, ID_NOTIF_UNMUTE_EDIT),
         ID_RUN_AT_LOGIN if code == BN_CLICKED => {
@@ -1635,9 +1651,11 @@ unsafe extern "system" fn settings_proc(
             match control_id {
                 ID_MIC_VOL => {
                     refresh_slider_labels(state, ID_MIC_VOL);
-                    let cfg = state.ctx.config.lock().unwrap().clone();
-                    let scalar = slider_get(hwnd, ID_MIC_VOL) as f32 / 100.0;
-                    let _ = audio::set_volume_any(Flow::Input, &cfg.microphone, scalar);
+                    if get_check(hwnd, ID_MIC_VOL_ENABLE) {
+                        let cfg = state.ctx.config.lock().unwrap().clone();
+                        let scalar = slider_get(hwnd, ID_MIC_VOL) as f32 / 100.0;
+                        let _ = audio::set_volume_any(Flow::Input, &cfg.microphone, scalar);
+                    }
                 }
                 ID_OVERLAY_SIZE => {
                     let pos = slider_get(hwnd, ID_OVERLAY_SIZE);

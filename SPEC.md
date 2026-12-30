@@ -64,7 +64,12 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 
 ## Next up
 
-- [ ] SignPath signing (free OSS code signing; application after public release)
+- [ ] SignPath signing (free OSS code signing; application submitted 2026-12-30, awaiting review)
+- [ ] Consider system media pause/resume options: an option to pause system media playback ("pause") when the microphone is turned on (unmuted), and a separate option to resume playback ("play") when the microphone is turned off (muted) — only resuming media MicSwitchLite itself paused; evaluate Windows media-session / media-key control (SMTC or synthetic VK_MEDIA_PLAY_PAUSE)
+
+## Done in 0.4.6
+
+- [x] Overlay mouse-wheel halves are gated by settings: left half (mic volume) only when "Control microphone volume" is enabled, right half (output volume) only when "Enable output control" is enabled; a disabled half ignores the wheel and passes the scroll through; the mic volume checkbox is persisted as `mic_volume_enabled` (default false) and enables/disables the mic volume slider; CLI flags `--no-wheel-mic`, `--no-wheel-output`
 
 ## Done in 0.4.5
 

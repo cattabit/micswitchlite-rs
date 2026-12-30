@@ -62,6 +62,10 @@ const MSG_WHEEL: u32 = MSG_BASE + 10;
 const WHEEL_VOLUME_STEP: f32 = 0.05;
 /// Overlay window used by the mouse-wheel hook (shared across the thread).
 static OVERLAY_HWND: AtomicIsize = AtomicIsize::new(0);
+/// Whether the wheel halves are allowed to change volume (mirrors the
+/// settings options "Control microphone volume" / "Enable output control").
+static WHEEL_MIC_ENABLED: AtomicBool = AtomicBool::new(false);
+static WHEEL_OUT_ENABLED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -109,6 +113,8 @@ impl VisibilityMode {
 pub struct AudioTargets {
     pub mic: String,
     pub out: String,
+    pub mic_enabled: bool,
+    pub out_enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +130,10 @@ pub struct OverlayOptions {
     pub visibility: VisibilityMode,
     pub mic_spec: String,
     pub out_spec: String,
+    /// Left half of the icon adjusts microphone volume only when enabled.
+    pub mic_volume_enabled: bool,
+    /// Right half of the icon adjusts system output only when enabled.
+    pub output_volume_enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,9 +190,13 @@ impl OverlayHandle {
     pub fn spawn(options: OverlayOptions) -> Result<Self, String> {
         let locked = Arc::new(AtomicBool::new(options.locked));
         let thread_locked = Arc::clone(&locked);
+        WHEEL_MIC_ENABLED.store(options.mic_volume_enabled, Ordering::SeqCst);
+        WHEEL_OUT_ENABLED.store(options.output_volume_enabled, Ordering::SeqCst);
         let targets = Arc::new(Mutex::new(AudioTargets {
             mic: options.mic_spec.clone(),
             out: options.out_spec.clone(),
+            mic_enabled: options.mic_volume_enabled,
+            out_enabled: options.output_volume_enabled,
         }));
         let thread_targets = Arc::clone(&targets);
         let (ready_tx, ready_rx) = mpsc::channel::<Result<isize, String>>();
@@ -256,11 +270,22 @@ impl OverlayHandle {
         self.post(MSG_RAISE, 0, 0);
     }
 
-    /// Updates the audio endpoints used by the mouse-wheel volume control.
-    pub fn set_audio_targets(&self, mic: String, out: String) {
+    /// Updates the audio endpoints and enable flags used by the mouse-wheel
+    /// volume control.
+    pub fn set_audio_targets(
+        &self,
+        mic: String,
+        out: String,
+        mic_enabled: bool,
+        out_enabled: bool,
+    ) {
+        WHEEL_MIC_ENABLED.store(mic_enabled, Ordering::SeqCst);
+        WHEEL_OUT_ENABLED.store(out_enabled, Ordering::SeqCst);
         if let Ok(mut targets) = self.targets.lock() {
             targets.mic = mic;
             targets.out = out;
+            targets.mic_enabled = mic_enabled;
+            targets.out_enabled = out_enabled;
         }
     }
 
@@ -740,18 +765,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             } else {
                 raster::HudKind::Output
             };
-            let (flow, spec) = {
-                let (mic, out) = state
+            let (flow, spec, enabled) = {
+                let (mic, out, mic_en, out_en) = state
                     .targets
                     .lock()
-                    .map(|t| (t.mic.clone(), t.out.clone()))
+                    .map(|t| (t.mic.clone(), t.out.clone(), t.mic_enabled, t.out_enabled))
                     .unwrap_or_default();
                 if kind == raster::HudKind::Mic {
-                    (Flow::Input, mic)
+                    (Flow::Input, mic, mic_en)
                 } else {
-                    (Flow::Output, out)
+                    (Flow::Output, out, out_en)
                 }
             };
+            if !enabled {
+                return LRESULT(0);
+            }
             if let Some((percent, muted)) = adjust_volume(flow, &spec, steps) {
                 let muted = if kind == raster::HudKind::Mic {
                     state.muted
@@ -809,6 +837,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     Ordering::SeqCst,
                     Ordering::SeqCst,
                 );
+                WHEEL_MIC_ENABLED.store(false, Ordering::SeqCst);
+                WHEEL_OUT_ENABLED.store(false, Ordering::SeqCst);
                 PostQuitMessage(0);
             }
             LRESULT(0)
@@ -824,6 +854,11 @@ fn wheel_steps(delta: i16) -> i32 {
     }
     let steps = (delta.unsigned_abs() / 120).max(1) as i32;
     if delta > 0 { steps } else { -steps }
+}
+
+/// Whether a wheel half is enabled by the two settings options.
+fn wheel_half_enabled(half: u8, mic_enabled: bool, out_enabled: bool) -> bool {
+    if half == 0 { mic_enabled } else { out_enabled }
 }
 
 /// Half of the overlay under a screen point: `Some(0)` = left (microphone),
@@ -868,10 +903,15 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
             if unsafe { IsWindowVisible(hwnd).as_bool() } {
                 let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
                 if let Some(half) = wheel_half_at(hwnd, info.pt) {
+                    let enabled = wheel_half_enabled(
+                        half,
+                        WHEEL_MIC_ENABLED.load(Ordering::SeqCst),
+                        WHEEL_OUT_ENABLED.load(Ordering::SeqCst),
+                    );
                     // In a WH_MOUSE_LL hook the wheel delta is in the high word
                     // of MSLLHOOKSTRUCT::mouseData (wParam is just the message id).
                     let delta = ((info.mouseData >> 16) & 0xFFFF) as u16 as i16;
-                    if delta != 0 {
+                    if enabled && delta != 0 {
                         let _ = unsafe {
                             PostMessageW(
                                 Some(hwnd),
@@ -902,6 +942,16 @@ mod tests {
         assert_eq!(wheel_steps(-240), -2);
         assert_eq!(wheel_steps(30), 1, "high-resolution wheels move one step");
         assert_eq!(wheel_steps(-30), -1);
+    }
+
+    #[test]
+    fn wheel_halves_follow_enable_options() {
+        assert!(!wheel_half_enabled(0, false, true));
+        assert!(wheel_half_enabled(0, true, false));
+        assert!(!wheel_half_enabled(1, true, false));
+        assert!(wheel_half_enabled(1, false, true));
+        assert!(!wheel_half_enabled(0, false, false));
+        assert!(!wheel_half_enabled(1, false, false));
     }
 
     #[test]

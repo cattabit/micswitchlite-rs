@@ -27,6 +27,7 @@ public static class It {
     [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder sb, int max);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr ctx);
@@ -398,6 +399,42 @@ try {
                 $null = Run $exe @("volume", "50", "output") 6000
                 $null = Run $exe @("volume", "40", "input") 6000
             }
+            # Wheel halves respect the enable options: a disabled half must
+            # ignore the wheel (and pass the scroll through), the other half
+            # keeps working.
+            $gates = @(
+                @{ Flag = "--no-wheel-output"; OutExpected = 50; InExpected = 35; OutName = "wheel right half ignored when output control is disabled"; InName = "wheel left half still works when output control is disabled" },
+                @{ Flag = "--no-wheel-mic"; OutExpected = 55; InExpected = 40; OutName = "wheel right half still works when mic volume control is disabled"; InName = "wheel left half ignored when mic volume control is disabled" }
+            )
+            foreach ($gate in $gates) {
+                $log = Join-Path $tmp "overlay_wheel_gate"
+                $p = StartBg $exe @("overlay", "--pos", "400,300", "--size", "160", "--max-seconds", "8", $gate.Flag) $log
+                $null = Wait-BgLog $log "overlay:" 6000
+                $h = [IntPtr]::Zero
+                $deadline = (Get-Date).AddMilliseconds(6000)
+                while ((Get-Date) -lt $deadline) {
+                    $h = [It]::FindClass("MicSwitchLiteOverlay")
+                    if ($h -ne [IntPtr]::Zero -and [It]::IsWindowVisible($h)) { break }
+                    Start-Sleep -Milliseconds 80
+                }
+                Start-Sleep -Milliseconds 500
+                [void][It]::SetCursorPos(520, 380)
+                Start-Sleep -Milliseconds 150
+                [It]::mouse_event(0x0800, 0, 0, 120, [UIntPtr]::Zero)
+                Start-Sleep -Milliseconds 600
+                $outAfter = (GetState "output").Volume
+                [void][It]::SetCursorPos(440, 380)
+                Start-Sleep -Milliseconds 150
+                [It]::mouse_event(0x0800, 0, 0, -120, [UIntPtr]::Zero)
+                Start-Sleep -Milliseconds 600
+                $inAfter = (GetState "input").Volume
+                Check $gate.OutName ($outAfter -ne $null -and [math]::Abs($outAfter - $gate.OutExpected) -lt 1.6) "out=$outAfter expected=$($gate.OutExpected)"
+                Check $gate.InName ($inAfter -ne $null -and [math]::Abs($inAfter - $gate.InExpected) -lt 1.6) "in=$inAfter expected=$($gate.InExpected)"
+                [void][It]::SetCursorPos(5, 5)
+                Stop-Bg $p
+                $null = Run $exe @("volume", "50", "output") 6000
+                $null = Run $exe @("volume", "40", "input") 6000
+            }
             $null = Run $exe @("volume", "$([int][math]::Round($stOut.Volume))", "output") 6000
             $null = Run $exe @("volume", "$([int][math]::Round($stIn.Volume))", "input") 6000
         } else {
@@ -433,6 +470,7 @@ try {
         $cfg = @{
             version                  = 1
             microphone               = ""
+            mic_volume_enabled       = $true
             initial_state            = "any"
             mute_mode                = "toggle"
             hotkey                   = @{ key = "Ctrl+Alt+Shift+F11"; alternative = ""; suppress = $true; ignore_modifiers = $false }
@@ -463,6 +501,21 @@ try {
         Check "settings title shows app version" ($title0 -match '^MicSwitchLite \d+\.\d+\.\d+$') "title='$title0'"
         Check "tray window exists" ($tray -ne [IntPtr]::Zero)
         Check "overlay created by app" ([It]::FindClass("MicSwitchLiteOverlay") -ne [IntPtr]::Zero)
+
+        # "Control microphone volume" checkbox: persisted and enables/disables
+        # the microphone volume slider.
+        $micBox = [It]::GetDlgItem($sw, 103)
+        $micSlider = [It]::GetDlgItem($sw, 104)
+        Check "mic volume option restores checked and enables its slider" ([It]::IsWindowEnabled($micSlider))
+        [void][It]::PostMessageW($micBox, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) # uncheck
+        Start-Sleep -Milliseconds 600
+        $saved = $null
+        try { $saved = Get-Content $cfgPath -Raw | ConvertFrom-Json } catch {}
+        Check "unchecking mic volume control disables the slider and persists" ((-not [It]::IsWindowEnabled($micSlider)) -and ($saved -and $saved.mic_volume_enabled -eq $false)) ("enabled=" + [It]::IsWindowEnabled($micSlider) + " cfg=" + $saved.mic_volume_enabled)
+        [void][It]::PostMessageW($micBox, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) # check again
+        Start-Sleep -Milliseconds 600
+        try { $saved = Get-Content $cfgPath -Raw | ConvertFrom-Json } catch {}
+        Check "re-enabling mic volume control enables the slider and persists" ([It]::IsWindowEnabled($micSlider) -and $saved -and $saved.mic_volume_enabled -eq $true) ("enabled=" + [It]::IsWindowEnabled($micSlider))
 
         $logPath = Join-Path $tmp "micswitchlite.log"
         $logText = if (Test-Path $logPath) { Get-Content $logPath -Raw } else { "" }
@@ -647,7 +700,7 @@ try {
             if ($visited.Count -gt 5 -and $id -eq $visited[0]) { break }
             $visited.Add($id)
             [void][It]::PostMessageW($f, 0x0100, [IntPtr]9, [IntPtr]0x00010001) # WM_KEYDOWN Tab
-            Start-Sleep -Milliseconds 90
+            Start-Sleep -Milliseconds 120
         }
         $expectedTabs = @(100,102,103,104,110,111,112,113,114,115,117,120,121,122,124,126,202,180,201,181,182,200,130,133,134,135,136,137,140,141,142,143,144,145,146,147,148,149,160,161,162,163,164,165,166,167,168,169,170,171,190,191)
         $rot = ($visited -join ',')
@@ -759,13 +812,21 @@ try {
         $r = Run $pexe @("list", "input") 8000
         Check "portable exe runs" ($r.Code -eq 0) $r.Err
     } else {
-        $p = StartBg $pexe @("app", "--show", "--max-seconds", "4") $log
-        Start-Sleep -Milliseconds 2200
-        $sw = [It]::FindClass("MicSwitchLiteSettings")
+        $p = StartBg $pexe @("app", "--show", "--max-seconds", "8") $log
+        $sw = [IntPtr]::Zero
+        $deadline = (Get-Date).AddMilliseconds(7000)
+        while ((Get-Date) -lt $deadline) {
+            $sw = [It]::FindClass("MicSwitchLiteSettings")
+            if ($sw -ne [IntPtr]::Zero -and [It]::IsWindowVisible($sw)) { break }
+            Start-Sleep -Milliseconds 100
+        }
         $title = [It]::TitleOf($sw)
         Check "portable settings window title" ($title -match '\(portable\)') "title='$title'"
-        Check "portable config created next to exe" (Test-Path (Join-Path $pdir "config.json"))
-        $null = $p.WaitForExit(7000)
+        $pcPath = Join-Path $pdir "config.json"
+        $deadline = (Get-Date).AddMilliseconds(3000)
+        while (-not (Test-Path $pcPath) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+        Check "portable config created next to exe" (Test-Path $pcPath)
+        $null = $p.WaitForExit(10000)
         Stop-Bg $p
     }
     $appdataAfter = $null

@@ -183,6 +183,9 @@ pub struct Config {
     /// Input target: empty = default microphone, "all" = all microphones,
     /// otherwise endpoint id or friendly-name substring.
     pub microphone: String,
+    /// Allow changing microphone volume (settings slider and the overlay
+    /// mouse-wheel left half).
+    pub mic_volume_enabled: bool,
     /// Initial state in toggle mode: any | muted | unmuted.
     pub initial_state: String,
     pub mute_mode: MuteMode,
@@ -208,6 +211,7 @@ impl Default for Config {
         Self {
             version: CONFIG_VERSION,
             microphone: String::new(),
+            mic_volume_enabled: false,
             initial_state: "any".to_string(),
             mute_mode: MuteMode::Toggle,
             hotkey: HotkeyCfg {
@@ -386,6 +390,7 @@ mod tests {
         assert_eq!(config.mute_mode, MuteMode::Toggle);
         assert!(!config.hotkey.gestures().unwrap().is_empty());
         assert!(HotkeyGesture::parse(&config.hotkey.key).is_ok());
+        assert!(!config.mic_volume_enabled);
         assert!(config.overlay.enabled);
         assert_eq!(config.overlay.visibility_mode(), VisibilityMode::Always);
         assert!(config.minimize_on_close);
@@ -395,6 +400,7 @@ mod tests {
     fn json_roundtrip_preserves_everything() {
         let mut config = Config::default();
         config.microphone = "all".into();
+        config.mic_volume_enabled = true;
         config.mute_mode = MuteMode::PushToMute;
         config.initial_state = "muted".into();
         config.hotkey.key = "Ctrl+Shift+F12".into();
@@ -426,6 +432,7 @@ mod tests {
         assert_eq!(parsed, config);
         parsed.validate().unwrap();
         assert!(json.contains("\"push-to-mute\""));
+        assert!(json.contains("\"mic_volume_enabled\":true"));
     }
 
     #[test]

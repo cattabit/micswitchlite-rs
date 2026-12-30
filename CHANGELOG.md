@@ -3,6 +3,28 @@
 All notable changes to MicSwitchLite are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.6] — 2026-12-30
+
+### Changed
+
+- **Overlay mouse-wheel volume respects the settings options.** The left
+  (microphone) half changes microphone volume only when *Control microphone
+  volume* is enabled; the right (output) half changes output volume only when
+  *Enable output control* is enabled. A disabled half ignores wheel events
+  over the icon and lets the scroll pass through instead of swallowing it.
+- The *Control microphone volume* checkbox now persists as
+  `mic_volume_enabled` (off by default) and enables or disables the
+  microphone volume slider; the slider also ignores changes while unchecked.
+- CLI preview: `overlay --no-wheel-mic` / `--no-wheel-output`.
+- Backlog: optional system media pause when the microphone is turned on
+  (unmuted), plus a separate opt-in option to resume (play) previously paused
+  media when the microphone is turned off (muted), resuming only what
+  MicSwitchLite paused.
+- Integration tests cover both gating options and the checkbox/slider
+  behaviour (78 checks); 103 unit tests.
+
+[0.4.6]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.6
+
 ## [0.4.5] — 2026-12-30
 
 ### Added

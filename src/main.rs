@@ -47,7 +47,8 @@ USAGE:
                          [--overlay-opacity 0-100] [--overlay-locked]
     micswitchlite overlay [--pos X,Y] [--size PX] [--opacity 0-100] [--locked]
                           [--muted] [--visibility always|never|when-muted|when-unmuted]
-                          [--hud <0-100>] [--hud-kind out|mic] [--max-seconds N]
+                          [--hud <0-100>] [--hud-kind out|mic]
+                          [--no-wheel-mic] [--no-wheel-output] [--max-seconds N]
     micswitchlite inject --key <gesture> [--hold-ms <ms>]
     micswitchlite capture [--max-seconds <N>]
     micswitchlite icon --out <path> [--muted]
@@ -162,6 +163,10 @@ struct OverlayCliOptions {
     hud: Option<u8>,
     /// Which pictogram the HUD preview shows (output = speaker, mic = microphone).
     hud_kind: HudKind,
+    /// Allow the overlay mouse wheel to change microphone volume.
+    wheel_mic: bool,
+    /// Allow the overlay mouse wheel to change system output volume.
+    wheel_output: bool,
     /// Preview the transient state toast (Some(true) = muted badge).
     toast: Option<bool>,
 }
@@ -280,6 +285,8 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     let mut overlay_visibility: Option<OverlayVisibility> = None;
     let mut overlay_hud: Option<u8> = None;
     let mut overlay_hud_kind = HudKind::Output;
+    let mut overlay_wheel_mic = true;
+    let mut overlay_wheel_output = true;
     let mut overlay_toast: Option<bool> = None;
     let mut overlay_flag = false;
     let mut overlay_listen_pos: Option<(i32, i32)> = None;
@@ -435,6 +442,8 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                     _ => return Err(format!("--hud-kind: unknown kind `{value}` (use out|mic)")),
                 };
             }
+            "--no-wheel-mic" => overlay_wheel_mic = false,
+            "--no-wheel-output" => overlay_wheel_output = false,
             "--toast" => {
                 i += 1;
                 let value = argv.get(i).ok_or("--toast requires live|muted")?;
@@ -566,6 +575,8 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                     visibility: OverlayVisibility::Always,
                     hud: None,
                     hud_kind: HudKind::Output,
+                    wheel_mic: true,
+                    wheel_output: true,
                     toast: None,
                 })
             } else {
@@ -596,6 +607,8 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                 visibility: overlay_visibility.unwrap_or(OverlayVisibility::Always),
                 hud: overlay_hud,
                 hud_kind: overlay_hud_kind,
+                wheel_mic: overlay_wheel_mic,
+                wheel_output: overlay_wheel_output,
                 toast: overlay_toast,
             },
             max_seconds,
@@ -837,6 +850,8 @@ fn run_overlay(options: OverlayCliOptions, max_seconds: Option<u64>) -> Result<(
         visibility: options.visibility,
         mic_spec: String::new(),
         out_spec: String::new(),
+        mic_volume_enabled: options.wheel_mic,
+        output_volume_enabled: options.wheel_output,
     })?;
     println!(
         "overlay: {} (hwnd={:#x})",
@@ -926,6 +941,8 @@ fn run_listen(opts: ListenOptions<'_>) -> Result<(), String> {
                 visibility: overlay_opts.visibility,
                 mic_spec: String::new(),
                 out_spec: String::new(),
+                mic_volume_enabled: overlay_opts.wheel_mic,
+                output_volume_enabled: overlay_opts.wheel_output,
             })?;
             println!("overlay: {}", overlay_opts.describe());
             Some(handle)
@@ -1317,6 +1334,7 @@ mod tests {
                 assert!(options.locked);
                 assert!(options.muted);
                 assert_eq!(options.visibility, OverlayVisibility::WhenMuted);
+                assert!(options.wheel_mic && options.wheel_output);
                 assert_eq!(max_seconds, Some(3));
             }
             other => panic!("unexpected command: {other:?}"),
@@ -1335,7 +1353,17 @@ mod tests {
                 assert!(!options.locked);
                 assert!(!options.muted);
                 assert_eq!(options.visibility, OverlayVisibility::Always);
+                assert!(options.wheel_mic && options.wheel_output);
                 assert_eq!(max_seconds, None);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let a = parse(&v(&["overlay", "--no-wheel-mic", "--no-wheel-output"])).unwrap();
+        match a.cmd {
+            Cmd::Overlay { options, .. } => {
+                assert!(!options.wheel_mic);
+                assert!(!options.wheel_output);
             }
             other => panic!("unexpected command: {other:?}"),
         }
