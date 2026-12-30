@@ -5,7 +5,13 @@
 Releases are **unsigned**. `micswitchlite.exe` and `micswitchlite-arm64.exe`
 ship with SHA-256 checksums only, so Windows SmartScreen shows "Unknown
 publisher" until reputation builds up. No certificate has been obtained yet;
-no SignPath application has been submitted yet.
+no SignPath Foundation application has been submitted yet.
+
+SignPath.io organization (free trial tenant) has been created:
+
+- Organization name: `cattabit`
+- Organization ID: `5ee0c8f5-88fe-4616-85e5-cf8dd6a5ab80`
+- Owner: `kshutov@gmail.com` (global administrator)
 
 The chosen path is the **SignPath Foundation** free code-signing program for
 open-source projects (paid OV/EV certificates were rejected as unnecessary for
