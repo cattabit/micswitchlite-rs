@@ -23,6 +23,8 @@ All notable changes to MicSwitchLite are documented here. The project follows
 - Integration tests cover both gating options and the checkbox/slider
   behaviour (78 checks); 103 unit tests.
 
+Published: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.6
+
 [0.4.6]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.6
 
 ## [0.4.5] — 2026-12-30

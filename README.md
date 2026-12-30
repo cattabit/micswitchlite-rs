@@ -392,7 +392,7 @@ Releases are published at
 `github.com/cattabit/micswitchlite-rs/releases`; the updater consumes the
 `latest/download` redirect.
 
-Published: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.5
+Published: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.6
 
 ## Project metrics
 
@@ -400,8 +400,8 @@ Measured on the development machine (Windows 11, GNU toolchain), release build:
 
 | Metric | Value | Target |
 |---|---|---|
-| Executable size | x64: 1,222,656 bytes (~1194 KiB) GNU build, 1,222,144 bytes (~1194 KiB) CI MSVC build (0.4.5); ARM64: 1,169,920 bytes (~1143 KiB) MSVC build | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) |
-| Portable ZIP | x64 431,329 bytes, ARM64 407,651 bytes (CI 0.4.5) | — | — | — | — | — |
+| Executable size | x64: 1,220,608 bytes (~1192 KiB) GNU build, 1,219,584 bytes (~1191 KiB) CI MSVC build (0.4.6); ARM64: 1,170,944 bytes (~1143 KiB) MSVC build | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) | ≤ 3 MiB gate (goal 1.5 MiB) |
+| Portable ZIP | x64 431,656 bytes, ARM64 407,894 bytes (CI 0.4.6) | — | — | — | — | — | — |
 | `list input` start time | median 32.5 ms (first run after build ~120 ms incl. AV scan) | < 60 ms warm |
 | Tray app idle memory | 14.1 MiB working set / 2.5 MiB private | < 15 MiB |
 | Unit tests | 103 | — |
