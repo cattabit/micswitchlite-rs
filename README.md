@@ -255,6 +255,11 @@ C:\sounds\ding.wav                  PCM 8/16/24/32-bit or IEEE float 32/64-bit, 
 - Played through WASAPI shared mode on the default output device or a chosen
   one; resampled / channel-mapped to the device mix format.
 - Per-playback volume by sample scaling.
+- **Bluetooth A2DP/HFP output:** Bluetooth sinks drop the first ~100–250 ms
+  of a freshly started stream while the wireless link wakes from idle. Short
+  clips (< 500 ms) played on a Bluetooth endpoint are therefore preceded by
+  250 ms of silence, so the tone itself lands after the link is awake (wired
+  endpoints play unchanged; longer sounds need no lead-in).
 - A sound plays only when the microphone state *actually* changes (repeated
   "mute" on an already muted mic is silent).
 - Newest request wins (no queue pile-up). If the chosen output device is
@@ -404,7 +409,7 @@ Measured on the development machine (Windows 11, GNU toolchain), release build:
 | Portable ZIP | x64 431,656 bytes, ARM64 407,894 bytes (CI 0.4.6) | — | — | — | — | — | — |
 | `list input` start time | median 32.5 ms (first run after build ~120 ms incl. AV scan) | < 60 ms warm |
 | Tray app idle memory | 14.1 MiB working set / 2.5 MiB private | < 15 MiB |
-| Unit tests | 103 | — |
+| Unit tests | 105 | — |
 | Integration checks | 78 | — |
 
 Size history by stage: 301 KB (MVP CLI) → 371 KB (+ hotkeys) → 409→425 KB

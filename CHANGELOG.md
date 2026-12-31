@@ -3,6 +3,22 @@
 All notable changes to MicSwitchLite are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.7] — 2026-12-31
+
+### Fixed
+
+- **Notification sounds were silent on Bluetooth headphones/speakers after
+  the link went idle.** Short beeps (90–120 ms) were entirely lost while the
+  A2DP wireless stream woke up; only longer/louder playback and subsequent
+  sounds came through. The player now detects Bluetooth render endpoints via
+  `PKEY_Device_EnumeratorName` (`BTHENUM`, `BTHHFENUM`, `BTHLE`) and prepends
+  a 250 ms silent lead-in before clips shorter than 500 ms; the tone then
+  lands after the link is active. Wired/USB endpoints and long clips play
+  unchanged. Two new unit tests cover the enumerator check and lead-in padding
+  (105 unit tests; 78 integration checks).
+
+[0.4.7]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.7
+
 ## [0.4.6] — 2026-12-30
 
 ### Changed

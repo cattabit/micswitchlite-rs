@@ -174,6 +174,11 @@ Sound spec: `beep:<freq_hz>[:<duration_ms>]` (synthesized tone) or a path to a
 `.wav` file (PCM 8/16/24/32-bit or IEEE float 32/64-bit, plain or
 `WAVE_FORMAT_EXTENSIBLE`, max 60 s).
 
+On Bluetooth render endpoints (A2DP/HFP), clips shorter than 500 ms are
+preceded by 250 ms of silence to cover the wireless link wake-up latency;
+without it the first notification after the headphones went idle could be
+almost entirely lost. Wired/UAC endpoints and longer clips play unchanged.
+
 ### `overlay`
 
 | Field | Type | Default | Description |

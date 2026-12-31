@@ -7,10 +7,12 @@
 use std::thread;
 use std::time::Duration;
 
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_EnumeratorName;
 use windows::Win32::Media::Audio::{
-    AUDCLNT_SHAREMODE_SHARED, IAudioClient, IAudioRenderClient, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+    AUDCLNT_SHAREMODE_SHARED, IAudioClient, IAudioRenderClient, IMMDevice, WAVEFORMATEX,
+    WAVEFORMATEXTENSIBLE,
 };
-use windows::Win32::System::Com::{CLSCTX_ALL, CoTaskMemFree};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoTaskMemFree, STGM_READ};
 use windows::core::GUID;
 
 use super::Pcm;
@@ -24,6 +26,15 @@ const SUBTYPE_IEEE_FLOAT: GUID = GUID::from_u128(0x0000_0003_0000_0010_8000_00aa
 
 /// Render buffer duration requested from the audio engine.
 const BUFFER_HNS: i64 = 200 * 10_000; // 200 ms in 100 ns units
+
+/// Bluetooth A2DP / HFP sinks sleep when idle and drop the first ~100-250 ms
+/// of a freshly started stream while the wireless link wakes up. Short
+/// notification beeps on such an endpoint are therefore preceded by this much
+/// silence so the tone itself lands after the link is active.
+const BT_WAKE_LEAD_IN_MS: u32 = 250;
+/// Only clips shorter than this need the Bluetooth lead-in; longer sounds are
+/// still audible even if their first moment is lost.
+const BT_LEAD_IN_THRESHOLD_MS: u32 = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SampleFormat {
@@ -144,10 +155,48 @@ pub fn play(output: Option<&str>, clip: &Pcm, volume: f32) -> Result<(), String>
         if fmt_ptr.is_null() {
             return Err("GetMixFormat returned a null pointer".into());
         }
-        let result = play_with_format(&client, fmt_ptr, clip, volume);
+        let lead_in_ms =
+            if is_bluetooth_endpoint(device) && clip.duration_ms() < BT_LEAD_IN_THRESHOLD_MS {
+                crate::log::info(&format!(
+                    "audio: bluetooth wake-up lead-in {BT_WAKE_LEAD_IN_MS} ms before a {}-ms clip",
+                    clip.duration_ms()
+                ));
+                BT_WAKE_LEAD_IN_MS
+            } else {
+                0
+            };
+        let result = play_with_format(&client, fmt_ptr, clip, volume, lead_in_ms);
         unsafe { CoTaskMemFree(Some(fmt_ptr as *const std::ffi::c_void)) };
         result
     })
+}
+
+/// True for Bluetooth audio endpoints (A2DP / HFP / LE): their enumerator
+/// name starts with BTH. Falls back to false when the property is missing.
+fn is_bluetooth_endpoint(device: &IMMDevice) -> bool {
+    let Ok(store) = (unsafe { device.OpenPropertyStore(STGM_READ) }) else {
+        return false;
+    };
+    let Ok(value) = (unsafe { store.GetValue(&PKEY_Device_EnumeratorName) }) else {
+        return false;
+    };
+    is_bluetooth_enumerator(&value.to_string())
+}
+
+fn is_bluetooth_enumerator(name: &str) -> bool {
+    let upper = name.trim().to_ascii_uppercase();
+    upper.contains("BTH") || upper.contains("BLUETOOTH")
+}
+
+/// Prepends `frames` silent frames to the rendered PCM buffer.
+fn pad_lead_in(data: &mut Vec<u8>, frames: u32, bytes_per_frame: usize) {
+    if frames == 0 || data.is_empty() || bytes_per_frame == 0 {
+        return;
+    }
+    let bytes = frames as usize * bytes_per_frame;
+    let mut padded = vec![0u8; bytes + data.len()];
+    padded[bytes..].copy_from_slice(data);
+    *data = padded;
 }
 
 fn play_with_format(
@@ -155,6 +204,7 @@ fn play_with_format(
     fmt_ptr: *const WAVEFORMATEX,
     clip: &Pcm,
     volume: f32,
+    lead_in_ms: u32,
 ) -> Result<(), String> {
     let mix = parse_mix_format(fmt_ptr)?;
     unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, BUFFER_HNS, 0, fmt_ptr, None) }
@@ -169,7 +219,9 @@ fn play_with_format(
     }
 
     let bytes_per_frame = mix.bytes_per_frame();
-    let data = render_clip(clip, &mix, volume);
+    let mut data = render_clip(clip, &mix, volume);
+    let lead_in_frames = (mix.sample_rate as u64 * lead_in_ms as u64 / 1000) as u32;
+    pad_lead_in(&mut data, lead_in_frames, bytes_per_frame);
     let total_frames = (data.len() / bytes_per_frame) as u32;
 
     unsafe { client.Start() }.map_err(|e| format!("IAudioClient::Start failed: {e}"))?;
@@ -335,6 +387,38 @@ mod tests {
         assert!((b as i32 + 16_384).abs() <= 1);
         let silent = render_clip(&clip, &mix, 0.0);
         assert_eq!(silent, vec![0u8; 4]);
+    }
+
+    #[test]
+    fn bluetooth_enumerator_detection() {
+        assert!(is_bluetooth_enumerator("BTHENUM"));
+        assert!(is_bluetooth_enumerator("bthhfenum"));
+        assert!(is_bluetooth_enumerator("  BTHLE  "));
+        assert!(!is_bluetooth_enumerator("HDAUDIO"));
+        assert!(!is_bluetooth_enumerator("USB"));
+        assert!(!is_bluetooth_enumerator("SWD"));
+        assert!(!is_bluetooth_enumerator(""));
+    }
+
+    #[test]
+    fn lead_in_padding_prepends_silence() {
+        let mut data = vec![1u8, 2, 3, 4];
+        pad_lead_in(&mut data, 2, 4);
+        assert_eq!(data.len(), 12);
+        assert!(data[..8].iter().all(|b| *b == 0));
+        assert_eq!(&data[8..], &[1, 2, 3, 4]);
+
+        let mut unchanged = vec![1u8, 2, 3, 4];
+        pad_lead_in(&mut unchanged, 0, 4);
+        assert_eq!(unchanged, vec![1, 2, 3, 4]);
+
+        let mut empty: Vec<u8> = Vec::new();
+        pad_lead_in(&mut empty, 5, 4);
+        assert!(empty.is_empty());
+
+        let mut zero_bpf = vec![1u8, 2, 3, 4];
+        pad_lead_in(&mut zero_bpf, 2, 0);
+        assert_eq!(zero_bpf.len(), 4);
     }
 
     #[test]

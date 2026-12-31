@@ -67,6 +67,10 @@ Not a clone: own code, own config format, own icons/sounds, no imported settings
 - [ ] SignPath signing (free OSS code signing; application submitted 2026-12-30, awaiting review)
 - [ ] Consider system media pause/resume options: an option to pause system media playback ("pause") when the microphone is turned on (unmuted), and a separate option to resume playback ("play") when the microphone is turned off (muted) — only resuming media MicSwitchLite itself paused; evaluate Windows media-session / media-key control (SMTC or synthetic VK_MEDIA_PLAY_PAUSE)
 
+## Done in 0.4.7
+
+- [x] Reliable notification beeps on Bluetooth headphones/speakers: the player detects Bluetooth endpoints (`PKEY_Device_EnumeratorName` = BTHENUM/BTHHFENUM/BTHLE) and prepends a 250 ms silent lead-in before short clips (< 500 ms), so the tone is not swallowed by A2DP wake-up latency; wired endpoints and long clips are unchanged; two unit tests (`is_bluetooth_enumerator`, `pad_lead_in`)
+
 ## Done in 0.4.6
 
 - [x] Overlay mouse-wheel halves are gated by settings: left half (mic volume) only when "Control microphone volume" is enabled, right half (output volume) only when "Enable output control" is enabled; a disabled half ignores the wheel and passes the scroll through; the mic volume checkbox is persisted as `mic_volume_enabled` (default false) and enables/disables the mic volume slider; CLI flags `--no-wheel-mic`, `--no-wheel-output`
