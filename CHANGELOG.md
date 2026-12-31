@@ -17,6 +17,8 @@ All notable changes to MicSwitchLite are documented here. The project follows
   unchanged. Two new unit tests cover the enumerator check and lead-in padding
   (105 unit tests; 78 integration checks).
 
+Published: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.7
+
 [0.4.7]: https://github.com/cattabit/micswitchlite-rs/releases/tag/v0.4.7
 
 ## [0.4.6] — 2026-12-30
